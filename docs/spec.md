@@ -101,4 +101,5 @@
   - `hibana build <file.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <out|->]`: 指定ターゲットの成果物（ESM `.mjs`、`.wasm`［`--exports` 指定時は `.mjs`/`.d.mts`/`.abi.json` 同梱］、外部リンカ不要の Linux x86-64 静的 `ELF64` 実行ファイル、または Windows x86-64 スタンドアロン `PE32+` `.exe`）を生成する（`-o -` で標準出力へ書き出す）。
   - `hibana test <files...>`: エントリモジュールの全テストを実行・集計し、失敗時は終了コード `1` を返す。
   - `hibana fmt <files...>`: コメント・JSX 空白・マクロ構文を保持してソースコードを決定論的に整形する（`fmt(fmt(src)) == fmt(src)`）。
+  - `hibana instruction [syntax|refine|effects|macros|stdlib|targets|all|--list|--skill-md]`: AI エージェントおよび開発者向けの段階的開示リファレンスを単一バイナリから出力する。
   - `hibana --help` (`-h`) / `hibana --version` (`-V`): 使い方・バージョンを表示する。

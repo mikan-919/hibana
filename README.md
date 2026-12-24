@@ -33,7 +33,9 @@ Nix の flake で開発環境（Rust ツールチェーンと検証用 Node.js �
 ```sh
 nix develop -c cargo build --release
 
-# 実行・検査・テスト・整形
+# 実行・検査・テスト・整形・AI向け説明書
+hibana instruction                       # AI エージェント向け Quickstart & トピック目次
+hibana instruction refine effects        # 必要なトピックだけ段階表示（all / --skill-md 対応）
 hibana examples/first.hb
 hibana check examples/first.hb
 hibana test tests/programs/stdlib/stdlib.hb

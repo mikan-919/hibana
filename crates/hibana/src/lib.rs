@@ -3,6 +3,7 @@
 //! `Source -> Surface AST (衛生マクロ展開) -> HIR (マルチモジュール解決) -> Check/純Rust区間LIAソルバ/単相化 -> Typed Core IR (1-Walk Quick Opt + Validate) -> Backends (Eval / JS / WASM / Native x86-64)`
 
 pub mod build_host;
+pub mod instruction;
 pub mod wasm_boundary;
 
 pub use build_host::{
@@ -19,6 +20,7 @@ pub use hibana_syntax::format_source;
 pub use hibana_wasm::{
     WasmBoundaryType, WasmExportSpec, WasmLibraryArtifact, emit_wasm_main_runner_mjs,
 };
+pub use instruction::{INSTRUCTION_TOPICS, render_instructions, render_skill_markdown};
 pub use wasm_boundary::{compile_wasm_library, to_wasm_with_dir};
 
 use hibana_check::CheckOptions;

@@ -1,4 +1,4 @@
-use hibana::{BuildTarget, write_artifact_file};
+use hibana::{BuildTarget, render_instructions, write_artifact_file};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -11,7 +11,8 @@ const USAGE: &str = "\
   hibana check <ファイル.hb...>
   hibana build <ファイル.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <出力先|->]
   hibana test <ファイル.hb...>
-  hibana fmt <ファイル.hb...>";
+  hibana fmt <ファイル.hb...>
+  hibana instruction [syntax|refine|effects|macros|stdlib|targets|all|--list|--skill-md]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -22,9 +23,15 @@ fn main() {
         [flag] if matches!(flag.as_str(), "-V" | "--version") => {
             println!("hibana {}", env!("CARGO_PKG_VERSION"));
         }
+        [cmd, topics @ ..] if matches!(cmd.as_str(), "instruction" | "instructions") => {
+            run_instruction_cmd(topics);
+        }
         [path]
             if !path.starts_with('-')
-                && !matches!(path.as_str(), "check" | "build" | "test" | "fmt") =>
+                && !matches!(
+                    path.as_str(),
+                    "check" | "build" | "test" | "fmt" | "instruction" | "instructions"
+                ) =>
         {
             run_eval(path);
         }
@@ -39,6 +46,16 @@ fn main() {
 fn print_usage_and_exit() -> ! {
     eprintln!("{USAGE}");
     process::exit(2);
+}
+
+fn run_instruction_cmd(topics: &[String]) {
+    match render_instructions(topics) {
+        Ok(doc) => print!("{doc}"),
+        Err(e) => {
+            eprintln!("エラー: {e}");
+            process::exit(2);
+        }
+    }
 }
 
 fn read_source(path: &str) -> String {
