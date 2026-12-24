@@ -17,6 +17,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> R<(Block, Ty, SymTerm)> {
         let saved_facts_len = self.facts.len();
+        let saved_local_keys: Vec<_> = self.locals.keys().copied().collect();
         let mut core_stmts = Vec::with_capacity(block.stmts.len());
         let mut diverged = false;
 
@@ -59,6 +60,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
 
         self.facts.truncate(saved_facts_len);
+        self.locals.retain(|k, _| saved_local_keys.contains(k));
         Ok((
             Block {
                 stmts: core_stmts,
