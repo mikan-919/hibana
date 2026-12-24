@@ -198,7 +198,46 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
         self.b.jmp(unhand_blk);
 
         self.b.switch_to(unhand_blk);
-        self.emit_trap_msg(self.m.pool.msg_unhandled_op, line);
+        if self.m.program.entry_provides_console {
+            match op_name {
+                "Env::args" => {
+                    let r = self.b.call_gpr(self.m.syms.rt_env_args, vec![]);
+                    self.b.mov(res, r);
+                    self.b.jmp(done_blk);
+                }
+                "Fs::read_text" if avs.len() == 1 => {
+                    let ln = self.b.iconst(i64::from(line));
+                    let r = self
+                        .b
+                        .call_gpr(self.m.syms.rt_fs_read_text, vec![avs[0], ln]);
+                    self.b.mov(res, r);
+                    self.b.jmp(done_blk);
+                }
+                "Fs::write_text" if avs.len() == 2 => {
+                    let ln = self.b.iconst(i64::from(line));
+                    let _ = self
+                        .b
+                        .call_gpr(self.m.syms.rt_fs_write_text, vec![avs[0], avs[1], ln]);
+                    self.b.jmp(done_blk);
+                }
+                "Fs::write_bytes" if avs.len() == 2 => {
+                    let stride = match &args[1].rep {
+                        PhysicalRep::Vec(elem) => i64::from(vec_elem_stride(elem)),
+                        _ => 8,
+                    };
+                    let st_v = self.b.iconst(stride);
+                    let ln = self.b.iconst(i64::from(line));
+                    let _ = self.b.call_gpr(
+                        self.m.syms.rt_fs_write_bytes,
+                        vec![avs[0], avs[1], st_v, ln],
+                    );
+                    self.b.jmp(done_blk);
+                }
+                _ => self.emit_trap_msg(self.m.pool.msg_unhandled_op, line),
+            }
+        } else {
+            self.emit_trap_msg(self.m.pool.msg_unhandled_op, line);
+        }
 
         self.b.switch_to(found_blk);
         let code_p = self.b.load(node, 8, MemWidth::U64);

@@ -22,25 +22,27 @@ struct IdataSection {
     iat_size: u32,
 }
 
-/// `KERNEL32.dll` の `GetStdHandle`, `WriteFile`, `ReadFile`, `VirtualAlloc`, `ExitProcess` を持つ `.idata` を構築する。
+/// `KERNEL32.dll` の `WinImport::ALL` を持つ `.idata` を構築する。
 fn build_kernel32_idata(idata_rva: u32) -> IdataSection {
+    let n = WinImport::ALL.len();
+    let table_bytes = ((n + 1) * 8) as u32;
     // レイアウト:
-    // [0..48]:   IAT (5 × u64 + null terminator u64 = 48 bytes)
-    // [48..96]:  ILT (5 × u64 + null terminator u64 = 48 bytes)
-    // [96..136]: IMAGE_IMPORT_DESCRIPTOR × 2 (KERNEL32 + zero terminator = 40 bytes)
-    // [136..]:   "KERNEL32.dll\0" + 2B-aligned IMAGE_IMPORT_BY_NAME 群
+    // [0..table_bytes]:                 IAT (n × u64 + null terminator u64)
+    // [table_bytes..2*table_bytes]:     ILT (n × u64 + null terminator u64)
+    // [2*table_bytes..2*table_bytes+40]: IMAGE_IMPORT_DESCRIPTOR × 2 (KERNEL32 + zero terminator = 40 bytes)
+    // [2*table_bytes+40..]:             "KERNEL32.dll\0" + 2B-aligned IMAGE_IMPORT_BY_NAME 群
     let iat_off = 0u32;
-    let iat_size = 48u32;
-    let ilt_off = 48u32;
-    let import_dir_off = 96u32;
+    let iat_size = table_bytes;
+    let ilt_off = table_bytes;
+    let import_dir_off = table_bytes * 2;
     let import_dir_size = 40u32;
 
-    let mut bytes = vec![0u8; 136];
+    let mut bytes = vec![0u8; (import_dir_off + import_dir_size) as usize];
 
     let dll_name_off = bytes.len() as u32;
     bytes.extend_from_slice(b"KERNEL32.dll\0");
 
-    let mut hint_rvas = [0u32; 5];
+    let mut hint_rvas = vec![0u32; n];
     for (idx, imp) in WinImport::ALL.iter().copied().enumerate() {
         if !bytes.len().is_multiple_of(2) {
             bytes.push(0);

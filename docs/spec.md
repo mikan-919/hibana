@@ -87,16 +87,19 @@
 
 - **`std`**: `Option<A>`, `Result<A, E>`, `Pair<A, B>`, `Eq`, `Ord`, `Display`, `Fail<E>`, `try`, `parse_int`, `Option::unwrap`, `unwrap_or`, `max`, `min`, `contains`, `assert`, `assert_eq`, `map`, `filter`, `fold`, `find`, `some`, `every`, `range`, `sum`, `concat`, `reverse`, `last`, `join`、および組込プリミティブ（`len`, `push`, `set_at`, `split`, `slice`, `starts_with`, `chars`, `code`, `new_ref`, `read`, `write`, `sleep_ms`, `yield_now`, `all`, `refine`, `panic`）。
 - **`std::math`**: `sqrt(x: float) -> float`, `floor(x: float) -> int`。
-- **`std::build` と `std::fs`（スクリプト駆動ビルドケイパビリティ）**:
+- **`std::env` と `std::fs`（スタンドアロン CLI・ファイル I/O ケイパビリティ）**:
+  - `std::env`: `trait Env`、`args() -> Vec<String> with Env(e)`（プログラム名を除いた CLI 引数配列）。
+  - `std::fs`: `trait Fs`、`read_text(path: String) -> String with Fs(fs)`（`path == '-'` で標準入力全文読取）、`write_text(path: String, text: String) with Fs(fs)`、`write_bytes(path: String, bytes: Vec<int>) with Fs(fs)`。
+  - `Env` および `Fs` は `Eval`・`JS`（Node.js）・`Native`（Linux ELF64 / Windows PE32+）の `main` および `test` で基底提供され、テスト内では `with Env(...)` / `with Fs(...)` でインメモリモックへ差し替えられる（`WASM` ターゲットではサンドボックス保護のため未処理の `Env` / `Fs` を拒否する）。
+- **`std::build`（スクリプト駆動ビルドケイパビリティ）**:
   - `std::build`: `Byte`（`int[x -> 0 <= x && x <= 255]`）、`trait Build`、`compile(path: String, target: String) -> Vec<Byte> with Build(b)`（`target`: `'js' | 'wasm' | 'native' | 'linux-x64' | 'windows-x64'`）、`compile_wasm(path: String, exports: Vec<String>) -> Pair<Vec<Byte>, String> with Build(b)`、`write_executable(path: String, bytes: Vec<int>) with Build(b)`。
-  - `std::fs`: `trait Fs`、`write_bytes(path: String, bytes: Vec<int>) with Fs(fs)`。
-  - `Build` および `Fs` は `hibana <script.hb>` と `hibana test` 実行時にホストから基底提供され、テスト内では `with Fs(...)` / `with Build(...)` でインメモリモックへ自在に差し替えられる。一方、未処理の `Build` / `Fs` を `main` に残したまま単体 JS / WASM / Native バイナリへビルドすることはコンパイル時に拒否される。
+  - `Build` は `hibana <script.hb>` と `hibana test` 実行時にホストから基底提供され、未処理の `Build` を `main` に残したまま単体 JS / WASM / Native バイナリへビルドすることはコンパイル時に拒否される。
 - **WASM ライブラリ境界規約**:
   - 出力戻り値には `unit`, `bool`, `int`（細分化型含む）, `float`, `String`, `Vec<T>`, 名前付き `struct`, およびトップレベル `Result<T, E>` を公開でき、ABI JSON・JS 接続モジュール（`.mjs`）・TypeScript 型定義（`.d.mts`）が同時生成される。
   - 外部ホストからの入力引数（および WASM `extern` 境界）には細分化型を直接指定できず、基底型で受け取って関数内で `refine<T>(値)` または条件分岐により検査する。
 - **組込 `test`**: `test 'name' { ... }`、および共通セットアップ付きの階層構造 `describe 'group' { it 'case' { ... } }`。
 - **CLI**:
-  - `hibana <file.hb>`: `Core IR` 評価器で `main` を実行する（`Build` / `Fs` ホスト提供付き）。
+  - `hibana <file.hb> [args...]`: `Core IR` 評価器で `main` を実行する（`Build` / `Fs` / `Env` ホスト提供付き）。
   - `hibana check <files...>`: 実行や成果物書き出しを行わず、構文・衛生マクロ展開・型・細分化型証明・`with` 効果検査・`Core IR` 自己検算のみを高速実行する。
   - `hibana build <file.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <out|->]`: 指定ターゲットの成果物（ESM `.mjs`、`.wasm`［`--exports` 指定時は `.mjs`/`.d.mts`/`.abi.json` 同梱］、外部リンカ不要の Linux x86-64 静的 `ELF64` 実行ファイル、または Windows x86-64 スタンドアロン `PE32+` `.exe`）を生成する（`-o -` で標準出力へ書き出す）。
   - `hibana test <files...>`: エントリモジュールの全テストを実行・集計し、失敗時は終了コード `1` を返す。

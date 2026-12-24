@@ -1,6 +1,6 @@
 //! マルチモジュール `use` グラフの読み込み・2パス衛生マクロ展開・`SourceId` / `ModuleId` 管理。
 
-use crate::stdlib::{STD_BUILD_SOURCE, STD_FS_SOURCE, STD_MATH_SOURCE, STD_SOURCE};
+use crate::stdlib::{STD_BUILD_SOURCE, STD_ENV_SOURCE, STD_FS_SOURCE, STD_MATH_SOURCE, STD_SOURCE};
 use crate::{ENTRY_MODULE, HirProgram, ModuleId};
 use hibana_span::{Error, R, SourceFile, SourceId, Span};
 use hibana_syntax::lexer::{Token, lex_text_apostrophes, lex_with_origin};
@@ -38,6 +38,7 @@ enum ModuleKey {
     StdMath,
     StdBuild,
     StdFs,
+    StdEnv,
     File(PathBuf),
 }
 
@@ -68,6 +69,7 @@ struct ModuleLoader {
     std_math_mod_id: ModuleId,
     std_build_mod_id: ModuleId,
     std_fs_mod_id: ModuleId,
+    std_env_mod_id: ModuleId,
     resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
 }
 
@@ -84,6 +86,7 @@ impl ModuleLoader {
             std_math_mod_id: ModuleId(2),
             std_build_mod_id: ModuleId(3),
             std_fs_mod_id: ModuleId(4),
+            std_env_mod_id: ModuleId(5),
             resolved_uses: HashMap::new(),
         }
     }
@@ -172,8 +175,11 @@ impl ModuleLoader {
         )?;
         self.std_fs_mod_id =
             self.push_builtin("std/fs.hb", "fs", STD_FS_SOURCE, ModuleKey::StdFs)?;
+        self.std_env_mod_id =
+            self.push_builtin("std/env.hb", "env", STD_ENV_SOURCE, ModuleKey::StdEnv)?;
         self.discover_from(self.std_build_mod_id, None)?;
         self.discover_from(self.std_fs_mod_id, None)?;
+        self.discover_from(self.std_env_mod_id, None)?;
         Ok(())
     }
 
@@ -240,6 +246,9 @@ impl ModuleLoader {
         }
         if path.len() == 2 && path[0] == "std" && path[1] == "fs" {
             return Ok((self.std_fs_mod_id, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "env" {
+            return Ok((self.std_env_mod_id, None));
         }
 
         let Some(base) = cur_dir.or(self.root_dir.as_deref()) else {

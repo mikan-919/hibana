@@ -347,10 +347,12 @@ pub enum GlobalSlot {
     WinStdout = 40,
     WinStderr = 48,
     WinStdin = 56,
+    LinuxArgc = 64,
+    LinuxArgv = 72,
 }
 
 impl GlobalSlot {
-    pub const DATA_SECTION_SIZE: usize = 64;
+    pub const DATA_SECTION_SIZE: usize = 80;
 
     pub const fn offset(self) -> u32 {
         self as u32

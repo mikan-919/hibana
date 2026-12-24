@@ -455,6 +455,7 @@ impl LowerCtx {
             display_trait: self.display_trait,
             build_trait: self.build_trait,
             fs_trait: self.fs_trait,
+            env_trait: self.env_trait,
         })
     }
 

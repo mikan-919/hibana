@@ -44,6 +44,16 @@ pub struct RuntimeSyms {
     pub big_mul: SymId,
     pub big_cmp: SymId,
     pub big_sub: SymId,
+    pub os_get_cmdline: SymId,
+    pub os_open_read: SymId,
+    pub os_open_write_trunc: SymId,
+    pub os_read_fd: SymId,
+    pub os_write_fd: SymId,
+    pub os_close_fd: SymId,
+    pub rt_env_args: SymId,
+    pub rt_fs_read_text: SymId,
+    pub rt_fs_write_text: SymId,
+    pub rt_fs_write_bytes: SymId,
     pub first_user_sym: u32,
 }
 
@@ -94,7 +104,17 @@ impl RuntimeSyms {
             big_mul: SymId(35),
             big_cmp: SymId(36),
             big_sub: SymId(37),
-            first_user_sym: 38,
+            os_get_cmdline: SymId(38),
+            os_open_read: SymId(39),
+            os_open_write_trunc: SymId(40),
+            os_read_fd: SymId(41),
+            os_write_fd: SymId(42),
+            os_close_fd: SymId(43),
+            rt_env_args: SymId(44),
+            rt_fs_read_text: SymId(45),
+            rt_fs_write_text: SymId(46),
+            rt_fs_write_bytes: SymId(47),
+            first_user_sym: 48,
         }
     }
 }
@@ -114,7 +134,11 @@ pub fn emit_os_primitives(code: &mut CodeBuf, target: TargetOs, syms: &RuntimeSy
 }
 
 fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
-    // 1. _start: カーネルから rsp % 16 == 0 で起動
+    // 1. _start: カーネルスタック先頭 [rsp]=argc, rsp+8=argv を .data に退避してから 16B 整合
+    code.load_u64(Gpr::Rax, Gpr::Rsp, 0);
+    code.lea_mem(Gpr::Rcx, Gpr::Rsp, 8);
+    code.store_rip_u64(RelocTarget::Data(GlobalSlot::LinuxArgc.offset()), Gpr::Rax);
+    code.store_rip_u64(RelocTarget::Data(GlobalSlot::LinuxArgv.offset()), Gpr::Rcx);
     code.and_imm8(Gpr::Rsp, -16);
     code.mov_imm64(Gpr::Rbp, 0);
     code.call_sym(syms.entry_wrapper);
@@ -123,10 +147,10 @@ fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.ud2();
 
     // 2. os_write_stdout(buf: rdi, len: rsi) -> rax=0
-    emit_linux_write_fd(code, syms.os_write_stdout, 1);
+    emit_linux_write_fixed_fd(code, syms.os_write_stdout, 1);
 
     // 3. os_write_stderr(buf: rdi, len: rsi) -> rax=0
-    emit_linux_write_fd(code, syms.os_write_stderr, 2);
+    emit_linux_write_fixed_fd(code, syms.os_write_stderr, 2);
 
     // 4. os_alloc_arena(size: rdi) -> rax (失敗時は 0)
     code.align16();
@@ -152,9 +176,85 @@ fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.mov_imm64(Gpr::Rax, 231); // SYS_exit_group
     code.syscall();
     code.ud2();
+
+    // 6. os_get_cmdline() -> 0 (Linux は LinuxArgc/LinuxArgv を使うため 0 を返す)
+    code.align16();
+    code.define_sym(syms.os_get_cmdline);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.ret();
+
+    // 7. os_open_read(cstr_ptr: rdi) -> fd (>= 0) or -1
+    code.align16();
+    code.define_sym(syms.os_open_read);
+    code.mov_rr(Gpr::Rsi, Gpr::Rdi); // pathname
+    code.mov_imm64(Gpr::Rdi, -100); // AT_FDCWD
+    code.mov_imm64(Gpr::Rdx, 0); // O_RDONLY
+    code.mov_imm64(Gpr::R10, 0);
+    code.mov_imm64(Gpr::Rax, 257); // SYS_openat
+    code.syscall();
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let open_r_ok = code.jcc_rel32_placeholder(Cc::Ge);
+    code.mov_imm64(Gpr::Rax, -1);
+    code.patch_local_rel32(open_r_ok);
+    code.ret();
+
+    // 8. os_open_write_trunc(cstr_ptr: rdi) -> fd (>= 0) or -1
+    code.align16();
+    code.define_sym(syms.os_open_write_trunc);
+    code.mov_rr(Gpr::Rsi, Gpr::Rdi); // pathname
+    code.mov_imm64(Gpr::Rdi, -100); // AT_FDCWD
+    code.mov_imm64(Gpr::Rdx, 0x241); // O_WRONLY | O_CREAT | O_TRUNC (1 | 0x40 | 0x200)
+    code.mov_imm64(Gpr::R10, 0o644); // mode
+    code.mov_imm64(Gpr::Rax, 257); // SYS_openat
+    code.syscall();
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let open_w_ok = code.jcc_rel32_placeholder(Cc::Ge);
+    code.mov_imm64(Gpr::Rax, -1);
+    code.patch_local_rel32(open_w_ok);
+    code.ret();
+
+    // 9. os_read_fd(fd: rdi, buf: rsi, cap: rdx) -> n_bytes (>= 0) or -1
+    code.align16();
+    code.define_sym(syms.os_read_fd);
+    code.mov_imm64(Gpr::Rax, 0); // SYS_read
+    code.syscall();
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let read_ok = code.jcc_rel32_placeholder(Cc::Ge);
+    code.mov_imm64(Gpr::Rax, -1);
+    code.patch_local_rel32(read_ok);
+    code.ret();
+
+    // 10. os_write_fd(fd: rdi, buf: rsi, len: rdx) -> 0 (ok) or -1 (err)
+    code.align16();
+    code.define_sym(syms.os_write_fd);
+    let w_loop = code.bytes.len();
+    code.test_rr(Gpr::Rdx, Gpr::Rdx);
+    let w_done = code.jcc_rel32_placeholder(Cc::E);
+    code.mov_imm64(Gpr::Rax, 1); // SYS_write
+    code.syscall();
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let w_err = code.jcc_rel32_placeholder(Cc::Le);
+    code.add_rr(Gpr::Rsi, Gpr::Rax);
+    code.sub_rr(Gpr::Rdx, Gpr::Rax);
+    let w_back = code.jmp_rel32_placeholder();
+    code.patch_local_rel32_to(w_back, w_loop);
+    code.patch_local_rel32(w_done);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.ret();
+    code.patch_local_rel32(w_err);
+    code.mov_imm64(Gpr::Rax, -1);
+    code.ret();
+
+    // 11. os_close_fd(fd: rdi) -> 0
+    code.align16();
+    code.define_sym(syms.os_close_fd);
+    code.mov_imm64(Gpr::Rax, 3); // SYS_close
+    code.syscall();
+    code.mov_imm64(Gpr::Rax, 0);
+    code.ret();
 }
 
-fn emit_linux_write_fd(code: &mut CodeBuf, sym: SymId, fd: i64) {
+fn emit_linux_write_fixed_fd(code: &mut CodeBuf, sym: SymId, fd: i64) {
     code.align16();
     code.define_sym(sym);
     code.mov_rr(Gpr::Rdx, Gpr::Rsi); // remaining count
@@ -228,6 +328,130 @@ fn emit_windows_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.sub_imm32(Gpr::Rsp, 0x28);
     code.call_win_iat(WinImport::ExitProcess);
     code.ud2();
+
+    // 6. os_get_cmdline() -> cstr_ptr (GetCommandLineA)
+    code.align16();
+    code.define_sym(syms.os_get_cmdline);
+    code.sub_imm32(Gpr::Rsp, 0x28);
+    code.call_win_iat(WinImport::GetCommandLineA);
+    code.add_imm32(Gpr::Rsp, 0x28);
+    code.ret();
+
+    // 7. os_open_read(cstr_ptr: rcx) -> handle or -1 (INVALID_HANDLE_VALUE)
+    code.align16();
+    code.define_sym(syms.os_open_read);
+    // 7 args: shadow [0..32], arg5 [32], arg6 [40], arg7 [48] -> sub rsp, 0x48 (72B, 8+72=80 % 16 == 0)
+    code.sub_imm32(Gpr::Rsp, 0x48);
+    code.mov_imm64(Gpr::Rdx, 0x8000_0000); // GENERIC_READ
+    code.mov_imm64(Gpr::R8, 1); // FILE_SHARE_READ
+    code.mov_imm64(Gpr::R9, 0); // lpSecurityAttributes = NULL
+    code.mov_imm64(Gpr::Rax, 3); // OPEN_EXISTING
+    code.store_u64(Gpr::Rsp, 32, Gpr::Rax);
+    code.mov_imm64(Gpr::Rax, 0x80); // FILE_ATTRIBUTE_NORMAL
+    code.store_u64(Gpr::Rsp, 40, Gpr::Rax);
+    code.mov_imm64(Gpr::Rax, 0); // hTemplateFile = NULL
+    code.store_u64(Gpr::Rsp, 48, Gpr::Rax);
+    code.call_win_iat(WinImport::CreateFileA);
+    code.add_imm32(Gpr::Rsp, 0x48);
+    code.ret();
+
+    // 8. os_open_write_trunc(cstr_ptr: rcx) -> handle or -1
+    code.align16();
+    code.define_sym(syms.os_open_write_trunc);
+    code.sub_imm32(Gpr::Rsp, 0x48);
+    code.mov_imm64(Gpr::Rdx, 0x4000_0000); // GENERIC_WRITE
+    code.mov_imm64(Gpr::R8, 0); // dwShareMode = 0
+    code.mov_imm64(Gpr::R9, 0); // lpSecurityAttributes = NULL
+    code.mov_imm64(Gpr::Rax, 2); // CREATE_ALWAYS
+    code.store_u64(Gpr::Rsp, 32, Gpr::Rax);
+    code.mov_imm64(Gpr::Rax, 0x80); // FILE_ATTRIBUTE_NORMAL
+    code.store_u64(Gpr::Rsp, 40, Gpr::Rax);
+    code.mov_imm64(Gpr::Rax, 0); // hTemplateFile = NULL
+    code.store_u64(Gpr::Rsp, 48, Gpr::Rax);
+    code.call_win_iat(WinImport::CreateFileA);
+    code.add_imm32(Gpr::Rsp, 0x48);
+    code.ret();
+
+    // 9. os_read_fd(handle_or_zero_for_stdin: rcx, buf: rdx, cap: r8) -> n_bytes (>= 0) or -1
+    code.align16();
+    code.define_sym(syms.os_read_fd);
+    code.sub_imm32(Gpr::Rsp, 0x38); // 8 + 56 = 64 % 16 == 0
+    code.test_rr(Gpr::Rcx, Gpr::Rcx);
+    let has_h = code.jcc_rel32_placeholder(Cc::Ne);
+    code.load_rip_u64(Gpr::Rcx, RelocTarget::Data(GlobalSlot::WinStdin.offset()));
+    code.patch_local_rel32(has_h);
+    code.lea_mem(Gpr::R9, Gpr::Rsp, 40); // &bytes_read
+    code.mov_imm64(Gpr::Rax, 0);
+    code.store_u32(Gpr::Rsp, 40, Gpr::Rax);
+    code.store_u64(Gpr::Rsp, 32, Gpr::Rax); // lpOverlapped = NULL
+    code.call_win_iat(WinImport::ReadFile);
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let rf_fail = code.jcc_rel32_placeholder(Cc::E);
+    code.load_u32(Gpr::Rax, Gpr::Rsp, 40);
+    code.add_imm32(Gpr::Rsp, 0x38);
+    code.ret();
+    code.patch_local_rel32(rf_fail);
+    code.mov_imm64(Gpr::Rax, -1);
+    code.add_imm32(Gpr::Rsp, 0x38);
+    code.ret();
+
+    // 10. os_write_fd(handle: rcx, buf: rdx, len: r8) -> 0 (ok) or -1 (err)
+    code.align16();
+    code.define_sym(syms.os_write_fd);
+    // push rbx(8) + push rdi(8) + push rsi(8) + sub rsp, 0x30(48) => 8+24+48 = 80 % 16 == 0
+    code.push(Gpr::Rbx);
+    code.push(Gpr::Rdi);
+    code.push(Gpr::Rsi);
+    code.sub_imm32(Gpr::Rsp, 0x30);
+    code.mov_rr(Gpr::Rsi, Gpr::Rcx); // handle
+    code.mov_rr(Gpr::Rbx, Gpr::Rdx); // buf
+    code.mov_rr(Gpr::Rdi, Gpr::R8); // remaining
+
+    let wf_loop = code.bytes.len();
+    code.test_rr(Gpr::Rdi, Gpr::Rdi);
+    let wf_done = code.jcc_rel32_placeholder(Cc::E);
+    code.mov_rr(Gpr::Rcx, Gpr::Rsi);
+    code.mov_rr(Gpr::Rdx, Gpr::Rbx);
+    code.mov_rr(Gpr::R8, Gpr::Rdi);
+    code.lea_mem(Gpr::R9, Gpr::Rsp, 40); // &written
+    code.mov_imm64(Gpr::Rax, 0);
+    code.store_u64(Gpr::Rsp, 32, Gpr::Rax); // lpOverlapped = NULL
+    code.call_win_iat(WinImport::WriteFile);
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let wf_err = code.jcc_rel32_placeholder(Cc::E);
+    code.load_u32(Gpr::Rax, Gpr::Rsp, 40);
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    let wf_zero = code.jcc_rel32_placeholder(Cc::E);
+    code.add_rr(Gpr::Rbx, Gpr::Rax);
+    code.sub_rr(Gpr::Rdi, Gpr::Rax);
+    let wf_back = code.jmp_rel32_placeholder();
+    code.patch_local_rel32_to(wf_back, wf_loop);
+
+    code.patch_local_rel32(wf_done);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.add_imm32(Gpr::Rsp, 0x30);
+    code.pop(Gpr::Rsi);
+    code.pop(Gpr::Rdi);
+    code.pop(Gpr::Rbx);
+    code.ret();
+
+    code.patch_local_rel32(wf_err);
+    code.patch_local_rel32(wf_zero);
+    code.mov_imm64(Gpr::Rax, -1);
+    code.add_imm32(Gpr::Rsp, 0x30);
+    code.pop(Gpr::Rsi);
+    code.pop(Gpr::Rdi);
+    code.pop(Gpr::Rbx);
+    code.ret();
+
+    // 11. os_close_fd(handle: rcx) -> 0
+    code.align16();
+    code.define_sym(syms.os_close_fd);
+    code.sub_imm32(Gpr::Rsp, 0x28);
+    code.call_win_iat(WinImport::CloseHandle);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.add_imm32(Gpr::Rsp, 0x28);
+    code.ret();
 }
 
 fn emit_windows_write_handle(code: &mut CodeBuf, sym: SymId, handle_slot: GlobalSlot) {

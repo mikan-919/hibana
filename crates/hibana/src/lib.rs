@@ -8,7 +8,7 @@ pub mod wasm_boundary;
 
 pub use build_host::{
     BuildTarget, build_file_for_target, build_source_for_target, default_host_externs,
-    write_artifact_file,
+    default_host_externs_with_args, write_artifact_file,
 };
 pub use hibana_check::cache::{ProofCacheStats, clear_proof_cache, proof_cache_stats};
 pub use hibana_core as core;
@@ -60,7 +60,8 @@ pub(crate) fn lower_hir_to_opt_core(
 pub fn check_source_with_dir(src: &str, base_dir: Option<&Path>) -> R<()> {
     let hir = hibana_hir::load_and_lower(src, base_dir)?;
     let opts = CheckOptions {
-        allow_host_build_fs: true,
+        allow_host_build: true,
+        allow_host_env_fs: true,
         ..CheckOptions::default()
     };
     let _ = lower_hir_to_opt_core(&hir, opts)?;
@@ -96,9 +97,18 @@ pub fn eval(src: &str) -> R<EvalOutput> {
     eval_with_dir(src, None)
 }
 
-/// 基準ディレクトリ付きで `Core IR` 経由の評価を行い、標準出力を返す（基底 `Build` / `Fs` ケイパビリティ提供付き）。
+/// 基準ディレクトリ付きで `Core IR` 経由の評価を行い、標準出力を返す（基底 `Build` / `Fs` / `Env` ケイパビリティ提供付き）。
 pub fn eval_with_dir(src: &str, base_dir: Option<&Path>) -> R<EvalOutput> {
-    let host = default_host_externs(base_dir);
+    eval_with_dir_and_args(src, base_dir, &[])
+}
+
+/// 基準ディレクトリと CLI 引数 `prog_args` 付きで `Core IR` 経由の評価を行い、標準出力を返す。
+pub fn eval_with_dir_and_args(
+    src: &str,
+    base_dir: Option<&Path>,
+    prog_args: &[String],
+) -> R<EvalOutput> {
+    let host = default_host_externs_with_args(base_dir, prog_args);
     eval_with_host(src, base_dir, &host)
 }
 
@@ -106,7 +116,8 @@ pub fn eval_with_dir(src: &str, base_dir: Option<&Path>) -> R<EvalOutput> {
 pub fn eval_with_host(src: &str, base_dir: Option<&Path>, host: &HostExterns) -> R<EvalOutput> {
     let hir = hibana_hir::load_and_lower(src, base_dir)?;
     let opts = CheckOptions {
-        allow_host_build_fs: true,
+        allow_host_build: true,
+        allow_host_env_fs: true,
         ..CheckOptions::default()
     };
     let (core, _) = lower_hir_to_opt_core(&hir, opts)?;
@@ -167,7 +178,8 @@ pub fn run_tests(src: &str) -> R<TestSummary> {
 pub fn run_tests_with_dir(src: &str, base_dir: Option<&Path>) -> R<TestSummary> {
     let hir = hibana_hir::load_and_lower(src, base_dir)?;
     let opts = CheckOptions {
-        allow_host_build_fs: true,
+        allow_host_build: true,
+        allow_host_env_fs: true,
         ..CheckOptions::default()
     };
     let (core, _) = lower_hir_to_opt_core(&hir, opts)?;

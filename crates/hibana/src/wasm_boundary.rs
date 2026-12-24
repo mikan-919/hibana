@@ -17,7 +17,12 @@ const RESERVED_WASM_EXPORTS: &[&str] = &["memory", "__hibana_alloc", "__hibana_r
 pub fn to_wasm_with_dir(src: &str, base_dir: Option<&Path>) -> R<Vec<u8>> {
     let hir = hibana_hir::load_and_lower(src, base_dir)?;
     reject_wasm_extern_refinements(&hir)?;
-    let (core, _) = crate::lower_hir_to_opt_core(&hir, CheckOptions::default())?;
+    let opts = CheckOptions {
+        allow_host_build: false,
+        allow_host_env_fs: false,
+        ..CheckOptions::default()
+    };
+    let (core, _) = crate::lower_hir_to_opt_core(&hir, opts)?;
     if core.entry.is_none() {
         return Err(Error::new("main 関数がありません"));
     }
@@ -79,7 +84,8 @@ pub fn compile_wasm_library(
     }
 
     let opts = CheckOptions {
-        allow_host_build_fs: false,
+        allow_host_build: false,
+        allow_host_env_fs: false,
         library_mode: true,
         library_exports: export_hirs.iter().map(|(_, fid, _)| *fid).collect(),
     };

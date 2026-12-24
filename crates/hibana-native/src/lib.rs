@@ -18,6 +18,7 @@ pub mod pe;
 pub mod regalloc;
 mod runtime;
 mod runtime_dtoa;
+mod runtime_io;
 mod runtime_num;
 mod runtime_show;
 pub mod verify;
@@ -36,6 +37,7 @@ use os_entry::emit_os_primitives;
 use pe::build_windows_pe64;
 use regalloc::allocate_registers;
 use runtime::build_core_runtime_funcs;
+use runtime_io::build_io_runtime_funcs;
 use runtime_num::build_numeric_runtime_funcs;
 use verify::verify_allocation;
 use x86::CodeBuf;
@@ -86,6 +88,7 @@ pub fn emit_native_with_stats(
     // 2. ABI 非依存 LIR ランタイム補助関数群を合流
     build_core_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs);
     build_numeric_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs);
+    build_io_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs);
 
     // 3. OS 固有極小プリミティブ出力 + 全 LIR 関数の Linear Scan 割り当て -> 独立自己検算 -> x86-64 機械語生成
     let mut code = CodeBuf::new();

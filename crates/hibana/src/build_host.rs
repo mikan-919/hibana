@@ -1,9 +1,10 @@
-//! `hibana build` ターゲット解決とホスト環境ケイパビリティ（`std::build::Build`, `std::fs::Fs`）実装。
+//! `hibana build` ターゲット解決とホスト環境ケイパビリティ（`std::build::Build`, `std::fs::Fs`, `std::env::Env`）実装。
 
 use hibana_eval::{HostExterns, HostValue};
 use hibana_native::TargetOs;
 use hibana_span::{Error, R};
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// `hibana build` および `std::build::compile` がサポートする出力ターゲット。
@@ -102,11 +103,29 @@ pub fn write_artifact_file(out_path: &Path, bytes: &[u8], executable: bool) -> R
     Ok(())
 }
 
-/// `hibana <script.hb>` および `hibana test` 実行時にホストが基底提供する `Build` / `Fs` ケイパビリティ実装。
-/// スクリプト側で `with Build(...)` / `with Fs(...)` を被せた場合は動的ハンドラが優先される。
+/// `hibana <script.hb>` および `hibana test` 実行時にホストが基底提供する `Build` / `Fs` / `Env` ケイパビリティ実装。
+/// スクリプト側で `with Build(...)` / `with Fs(...)` / `with Env(...)` を被せた場合は動的ハンドラが優先される。
 pub fn default_host_externs(base_dir: Option<&Path>) -> HostExterns {
+    default_host_externs_with_args(base_dir, &[])
+}
+
+/// CLI 引数 `prog_args` 付きでホスト `Build` / `Fs` / `Env` ケイパビリティを構築する。
+pub fn default_host_externs_with_args(
+    base_dir: Option<&Path>,
+    prog_args: &[String],
+) -> HostExterns {
     let mut host = HostExterns::new();
     let root = base_dir.map(Path::to_path_buf);
+
+    let captured_args: Vec<String> = prog_args.to_vec();
+    host.register_effect("Env::args", move |args| {
+        if !args.is_empty() {
+            return Err("Env::args は引数を取りません".into());
+        }
+        Ok(HostValue::Vec(
+            captured_args.iter().cloned().map(HostValue::Str).collect(),
+        ))
+    });
 
     let root_compile = root.clone();
     host.register_effect("Build::compile", move |args| {
@@ -153,14 +172,42 @@ pub fn default_host_externs(base_dir: Option<&Path>) -> HostExterns {
         Ok(HostValue::Unit)
     });
 
-    let root_fs = root;
+    let root_fs_bytes = root.clone();
     host.register_effect("Fs::write_bytes", move |args| {
         let [HostValue::Str(rel_path), HostValue::Vec(raw_bytes)] = args else {
             return Err("Fs::write_bytes には (String, Vec<int>) が必要です".into());
         };
         let bytes = host_vec_to_bytes(raw_bytes)?;
-        let out_path = resolve_rel(root_fs.as_deref(), rel_path);
+        let out_path = resolve_rel(root_fs_bytes.as_deref(), rel_path);
         write_artifact_file(&out_path, &bytes, false)?;
+        Ok(HostValue::Unit)
+    });
+
+    let root_fs_read = root.clone();
+    host.register_effect("Fs::read_text", move |args| {
+        let [HostValue::Str(rel_path)] = args else {
+            return Err("Fs::read_text には (String) が必要です".into());
+        };
+        if rel_path == "-" {
+            let mut buf = String::new();
+            io::stdin()
+                .read_to_string(&mut buf)
+                .map_err(|e| format!("標準入力を読めません: {e}"))?;
+            return Ok(HostValue::Str(buf));
+        }
+        let in_path = resolve_rel(root_fs_read.as_deref(), rel_path);
+        let text = fs::read_to_string(&in_path)
+            .map_err(|e| format!("ファイルを読めません ({}): {e}", in_path.display()))?;
+        Ok(HostValue::Str(text))
+    });
+
+    let root_fs_write = root;
+    host.register_effect("Fs::write_text", move |args| {
+        let [HostValue::Str(rel_path), HostValue::Str(text)] = args else {
+            return Err("Fs::write_text には (String, String) が必要です".into());
+        };
+        let out_path = resolve_rel(root_fs_write.as_deref(), rel_path);
+        write_artifact_file(&out_path, text.as_bytes(), false)?;
         Ok(HostValue::Unit)
     });
 

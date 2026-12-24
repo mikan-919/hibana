@@ -80,6 +80,7 @@ pub struct HirProgram {
     pub display_trait: Option<TraitId>,
     pub build_trait: Option<TraitId>,
     pub fs_trait: Option<TraitId>,
+    pub env_trait: Option<TraitId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

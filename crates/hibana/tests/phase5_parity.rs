@@ -587,35 +587,60 @@ fn cli_hibana_build_and_std_build_fs_capabilities() {
     let exe_bytes = fs::read(dir.join("cli_out/first_win.exe")).expect("read first_win.exe");
     assert_eq!(&exe_bytes[0..2], b"MZ");
 
-    // 3. `hibana test` 内での `with Fs(...)` モック差し替え（実ディスク書き込みゼロで検証）
+    // 3. `hibana test` 内での `with Fs(...)` / `with Env(...)` モック差し替え（実ディスク書き込みゼロで検証）
     let mock_test_src = r#"
 use std -> { assert_eq }
 use std::fs
 use std::fs -> { Fs }
+use std::env
+use std::env -> { Env }
+
+struct MockFs {
+    sink: Ref<String>,
+}
+
+impl Fs for MockFs {
+    fn write_bytes(self, path: String, bytes: Vec<int>) {
+        let b0 = if len(bytes) > 0 { bytes[0] } else { -1 }
+        write(self.sink, `{path}:{len(bytes)}:{b0}`)
+    }
+    fn read_text(self, path: String) -> String {
+        `mock-read:{path}`
+    }
+    fn write_text(self, path: String, text: String) {
+        write(self.sink, `{path}={text}`)
+    }
+}
 
 fn emit_header(dest: String) with Fs(f) {
     fs::write_bytes(dest, [72, 66, 50])
 }
 
-test 'mock Fs capability in memory' {
+test 'mock Fs and Env capabilities in memory' {
     let logged = new_ref('')
-    with Fs(fn(path: String, bytes: Vec<int>) {
-        let b0 = if len(bytes) > 0 { bytes[0] } else { -1 }
-        write(logged, `{path}:{len(bytes)}:{b0}`)
-    }) {
+    let mfs = MockFs { sink: logged }
+    with Fs(mfs) {
         emit_header('virtual/out.bin')
+        assert_eq(read(logged), 'virtual/out.bin:3:72')
+        assert_eq(fs::read_text('in.txt'), 'mock-read:in.txt')
+        fs::write_text('out.txt', 'hello')
+        assert_eq(read(logged), 'out.txt=hello')
     }
-    assert_eq(read(logged), 'virtual/out.bin:3:72')
+    with Env(fn() -> Vec<String> { ['--check', 'draft.txt'] }) {
+        assert_eq(env::args(), ['--check', 'draft.txt'])
+    }
 }
 "#;
     let summary = hibana::run_tests(mock_test_src).expect("run_tests mock Fs");
     assert_eq!(summary.passed, 1);
     assert_eq!(summary.total, 1);
 
-    // 4. `main` が未処理の `Build` / `Fs` を要求したまま JS/WASM/Native へコンパイルしようとした場合は静的に拒否
+    // 4. `main` が未処理の `Build` を要求したまま JS/WASM/Native へコンパイルしようとした場合は静的に拒否、WASM は未処理の `Fs`/`Env` も拒否
     assert!(hibana::to_js(&build_src).is_err());
     assert!(hibana::to_wasm(&build_src).is_err());
     assert!(hibana::to_native(&build_src, TargetOs::LinuxX64).is_err());
+    assert!(hibana::to_wasm("use std::env\nfn main() { put(env::args()) }\n").is_err());
+    assert!(hibana::to_wasm("use std::fs\nfn main() { put(fs::read_text('a')) }\n").is_err());
 
     let _ = fs::remove_dir_all(&dir);
 }

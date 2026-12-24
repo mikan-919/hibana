@@ -68,7 +68,7 @@ hibana build app.hb -t windows-x64         #    (-t: linux-x64 | windows-x64 | w
 - `hibana instruction refine`  — 細分化型 `T[x -> P(x)]`、証明を通す定石、`Byte`/`SafeInt` アンボクシング、`refine<T>(x)`
 - `hibana instruction effects` — `trait`/`impl`、`with` ハンドラ注入、`exit` 早期脱出、色なし非同期（`Async`/`all`/`join`）
 - `hibana instruction macros`  — `syntax` と `macro` による衛生構文拡張、`quote`、`.do()` 雛形マクロ
-- `hibana instruction stdlib`  — 組込関数・`std` / `std::math` / `std::build` / `std::fs` API 一覧と `test` の書き方
+- `hibana instruction stdlib`  — 組込関数・`std` / `std::math` / `std::env` / `std::fs` / `std::build` API 一覧と `test` の書き方
 - `hibana instruction targets` — Linux ELF64 / Windows `.exe` / WASM (`--exports`) / JS `extern` FFI とビルドスクリプト
 - `hibana instruction all`     — 全トピックを一括表示
 - `hibana instruction --skill-md` — エージェント用 `SKILL.md`（YAML frontmatter 付き）形式で出力
@@ -326,9 +326,13 @@ pub const TOPIC_STDLIB: &str = r#"# [stdlib] 組込関数・標準ライブラ�
   - 型・トレイト: `Option<A> { None, Some(A) }`, `Result<A, E> { Ok(A), Err(E) }`, `Pair<A, B> { first: A, second: B }`, `Eq`, `Ord`, `Display`, `Fail<E>`
   - 関数: `try(thunk) -> Result<A, E>`, `parse_int(s) -> Result<int, String>`, `Option::unwrap(o)`, `unwrap_or(o, default)`, `max(a, b)`, `min(a, b)`, `contains(xs, x)`, `assert(cond)`, `assert_eq(got, want)`, `map(xs, f)`, `filter(xs, f)`, `fold(xs, init, f)`, `find(xs, f)`, `some(xs, f)`, `every(xs, f)`, `range(a, b)`, `sum(xs)`, `concat(a, b)`, `reverse(xs)`, `last(xs)`, `join(left_thunk, right_thunk)`
 - **`use std::math`**: `math::sqrt(x: float) -> float`, `math::floor(x: float) -> int`
-- **`use std::build` / `use std::fs`**（ビルドスクリプト・テスト用ケイパビリティ）:
+- **`use std::env` / `use std::fs`**（スタンドアロン CLI / ファイル I/O ケイパビリティ。`Eval`・`JS`・`Native` の `main` / `test` で標準利用可能、`with Env(...)` / `with Fs(...)` でモック差し替え可）:
+  - `env::args() -> Vec<String>`（先頭プログラム名を除いたコマンドライン引数列）
+  - `fs::read_text(path: String) -> String`（`path == '-'` のときは標準入力全体を UTF-8 として読む）
+  - `fs::write_text(path: String, text: String)`
+  - `fs::write_bytes(path: String, bytes: Vec<int>)`
+- **`use std::build`**（ビルドスクリプト・テスト専用ケイパビリティ）:
   - `build::Byte`, `build::compile(path, target) -> Vec<Byte>`, `build::compile_wasm(path, exports) -> Pair<Vec<Byte>, String>`, `build::write_executable(path, bytes)`
-  - `fs::write_bytes(path, bytes)`
 
 ## 組込テスト（`hibana test <files...>`）
 
@@ -442,7 +446,7 @@ pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
     },
     InstructionTopic {
         slug: "stdlib",
-        summary: "組込関数・std / std::math / std::build / std::fs API 一覧と test の書き方",
+        summary: "組込関数・std / std::math / std::env / std::fs / std::build API 一覧と test の書き方",
         body: TOPIC_STDLIB,
     },
     InstructionTopic {

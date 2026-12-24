@@ -125,6 +125,8 @@ impl LowerCtx {
                                 self.build_trait = Some(tid);
                             } else if m.display_prefix == "fs" && d.name == "Fs" {
                                 self.fs_trait = Some(tid);
+                            } else if m.display_prefix == "env" && d.name == "Env" {
+                                self.env_trait = Some(tid);
                             }
                         }
                         exp.traits

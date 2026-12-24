@@ -7,7 +7,7 @@ use std::process;
 
 const USAGE: &str = "\
 使い方:
-  hibana <ファイル.hb>
+  hibana <ファイル.hb> [プログラム引数...]
   hibana check <ファイル.hb...>
   hibana build <ファイル.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <出力先|->]
   hibana test <ファイル.hb...>
@@ -26,14 +26,14 @@ fn main() {
         [cmd, topics @ ..] if matches!(cmd.as_str(), "instruction" | "instructions") => {
             run_instruction_cmd(topics);
         }
-        [path]
+        [path, prog_args @ ..]
             if !path.starts_with('-')
                 && !matches!(
                     path.as_str(),
                     "check" | "build" | "test" | "fmt" | "instruction" | "instructions"
                 ) =>
         {
-            run_eval(path);
+            run_eval(path, prog_args);
         }
         [cmd, paths @ ..] if cmd == "check" && !paths.is_empty() => run_check_cmd(paths),
         [cmd, rest @ ..] if cmd == "build" && !rest.is_empty() => run_build_cmd(rest),
@@ -68,10 +68,17 @@ fn read_source(path: &str) -> String {
     }
 }
 
-fn run_eval(path: &str) {
+fn run_eval(path: &str, prog_args: &[String]) {
     let src = read_source(path);
     let base_dir = Path::new(path).parent();
-    match hibana::eval_with_dir(&src, base_dir) {
+    // スクリプト実行時の相対パス引数（例: `hibana src/main.hb examples/foo.txt`）が
+    // カレントディレクトリ基準でも正しく解決されるよう、prog_args 実行時（非空）は None（CWD）を優先し、
+    // ただし `use` モジュール解決のために base_dir は load_and_lower に渡す!
+    let host = hibana::default_host_externs_with_args(
+        if prog_args.is_empty() { base_dir } else { None },
+        prog_args,
+    );
+    match hibana::eval_with_host(&src, base_dir, &host) {
         Ok(out) => print!("{}", out.stdout),
         Err(e) => {
             eprintln!("エラー: {e}");

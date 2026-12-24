@@ -1,4 +1,4 @@
-//! 埋め込み標準ライブラリ（`std`・`std::math`・`std::build`・`std::fs` モジュール）。
+//! 埋め込み標準ライブラリ（`std`・`std::math`・`std::build`・`std::fs`・`std::env` モジュール）。
 
 pub const STD_BUILD_SOURCE: &str = r#"
 use std -> { Pair }
@@ -27,10 +27,30 @@ pub fn write_executable(path: String, bytes: Vec<int>) with Build(b) {
 pub const STD_FS_SOURCE: &str = r#"
 pub trait Fs {
     fn write_bytes(self, path: String, bytes: Vec<int>) with {}
+    fn read_text(self, path: String) -> String with {}
+    fn write_text(self, path: String, text: String) with {}
 }
 
 pub fn write_bytes(path: String, bytes: Vec<int>) with Fs(fs) {
     fs.write_bytes(path, bytes)
+}
+
+pub fn read_text(path: String) -> String with Fs(fs) {
+    fs.read_text(path)
+}
+
+pub fn write_text(path: String, text: String) with Fs(fs) {
+    fs.write_text(path, text)
+}
+"#;
+
+pub const STD_ENV_SOURCE: &str = r#"
+pub trait Env {
+    fn args(self) -> Vec<String> with {}
+}
+
+pub fn args() -> Vec<String> with Env(e) {
+    e.args()
 }
 "#;
 

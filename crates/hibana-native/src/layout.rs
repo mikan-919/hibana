@@ -55,6 +55,9 @@ pub struct RodataPool {
     pub msg_parse_int_err: u32,
     pub msg_neg_sleep: u32,
     pub msg_oom: u32,
+    pub msg_io_read: u32,
+    pub msg_io_write: u32,
+    pub msg_bad_byte: u32,
     pub str_empty: u32,
     pub str_unit: u32,
     pub str_true: u32,
@@ -110,6 +113,9 @@ impl RodataPool {
             msg_parse_int_err: 0,
             msg_neg_sleep: 0,
             msg_oom: 0,
+            msg_io_read: 0,
+            msg_io_write: 0,
+            msg_bad_byte: 0,
             str_empty: 0,
             str_unit: 0,
             str_true: 0,
@@ -145,6 +151,9 @@ impl RodataPool {
         pool.msg_parse_int_err = pool.intern_str("整数として読めない");
         pool.msg_neg_sleep = pool.intern_str("sleep_ms の待機時間は 0 以上が必要です");
         pool.msg_oom = pool.intern_str("メモリ確保に失敗した");
+        pool.msg_io_read = pool.intern_str("ファイルを読めません");
+        pool.msg_io_write = pool.intern_str("ファイルを書き込めません");
+        pool.msg_bad_byte = pool.intern_str("バイト値が 0..=255 の範囲外です");
         pool.str_empty = pool.intern_str("");
         pool.str_unit = pool.intern_str("()");
         pool.str_true = pool.intern_str("true");

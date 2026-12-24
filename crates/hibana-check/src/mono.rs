@@ -46,14 +46,27 @@ pub struct FnChecker<'g, 'a> {
 }
 
 /// 型検査・単相化時のルート環境オプション。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CheckOptions {
-    /// ホスト実行時（`hibana <file.hb>` / `hibana test`）に `std::build::Build` と `std::fs::Fs` を基底提供するか。
-    pub allow_host_build_fs: bool,
+    /// ホスト実行時（`hibana <file.hb>` / `hibana test` / `hibana check`）に `std::build::Build` を基底提供するか。
+    pub allow_host_build: bool,
+    /// スタンドアロン実行（`Eval` / `JS` / `Native`）時に `std::env::Env` と `std::fs::Fs` を基底提供するか（`WASM` では `false`）。
+    pub allow_host_env_fs: bool,
     /// WASM ライブラリ公開モード（`main` の引数なし制約を免除し、`entry` を生成しない）。
     pub library_mode: bool,
     /// WASM ライブラリ公開対象のトップレベル関数一覧（`Console` 以外の未解決効果要求をコンパイル時拒否）。
     pub library_exports: Vec<HirFnId>,
+}
+
+impl Default for CheckOptions {
+    fn default() -> Self {
+        Self {
+            allow_host_build: false,
+            allow_host_env_fs: true,
+            library_mode: false,
+            library_exports: Vec::new(),
+        }
+    }
 }
 
 pub fn check_and_lower_with_options(
@@ -131,12 +144,15 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                     return cx.err(format!("{kind_label} は引数を持てません"), hfn.span);
                 }
                 for eff in &effects {
-                    let is_host_cap = opts.allow_host_build_fs
-                        && (cx.hir.build_trait == Some(TraitId(eff.trait_id))
-                            || cx.hir.fs_trait == Some(TraitId(eff.trait_id)));
+                    let is_build_cap =
+                        opts.allow_host_build && cx.hir.build_trait == Some(TraitId(eff.trait_id));
+                    let is_env_fs_cap = opts.allow_host_env_fs
+                        && (cx.hir.fs_trait == Some(TraitId(eff.trait_id))
+                            || cx.hir.env_trait == Some(TraitId(eff.trait_id)));
                     if eff.trait_id != BUILTIN_CONSOLE_TRAIT.0
                         && eff.trait_id != BUILTIN_ASYNC_TRAIT.0
-                        && !is_host_cap
+                        && !is_build_cap
+                        && !is_env_fs_cap
                     {
                         let tname = cx.trait_name(TraitId(eff.trait_id));
                         return cx.err(
@@ -170,16 +186,24 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                     trait_id: BUILTIN_ASYNC_TRAIT.0,
                     type_args: Vec::new(),
                 });
-                if opts.allow_host_build_fs {
-                    if let Some(bt) = cx.hir.build_trait {
-                        root_effs.insert(EffectInst {
-                            trait_id: bt.0,
-                            type_args: Vec::new(),
-                        });
-                    }
+                if opts.allow_host_build
+                    && let Some(bt) = cx.hir.build_trait
+                {
+                    root_effs.insert(EffectInst {
+                        trait_id: bt.0,
+                        type_args: Vec::new(),
+                    });
+                }
+                if opts.allow_host_env_fs {
                     if let Some(ft) = cx.hir.fs_trait {
                         root_effs.insert(EffectInst {
                             trait_id: ft.0,
+                            type_args: Vec::new(),
+                        });
+                    }
+                    if let Some(et) = cx.hir.env_trait {
+                        root_effs.insert(EffectInst {
+                            trait_id: et.0,
                             type_args: Vec::new(),
                         });
                     }

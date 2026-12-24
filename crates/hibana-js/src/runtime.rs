@@ -163,9 +163,56 @@ function $cput(up, op, fn) {
   return { op, fn, up };
 }
 
+const $ROOT_OPS = {
+  "Console::println": (msg) => { console.log(msg); },
+  "Env::args": () => (typeof process !== "undefined" && Array.isArray(process.argv)) ? process.argv.slice(2) : [],
+  "Fs::read_text": (path) => {
+    try {
+      const fs = process.getBuiltinModule("node:fs");
+      return fs.readFileSync(path === "-" ? 0 : path, "utf8");
+    } catch (e) {
+      $fail("ファイルを読めません (" + path + "): " + (e && e.message ? e.message : String(e)), 0);
+    }
+  },
+  "Fs::write_text": (path, text) => {
+    try {
+      const fs = process.getBuiltinModule("node:fs");
+      const nodePath = process.getBuiltinModule("node:path");
+      const dir = nodePath.dirname(path);
+      if (dir && dir !== "." && dir !== path) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path, text, "utf8");
+    } catch (e) {
+      $fail("ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e)), 0);
+    }
+  },
+  "Fs::write_bytes": (path, bytes) => {
+    try {
+      const fs = process.getBuiltinModule("node:fs");
+      const nodePath = process.getBuiltinModule("node:path");
+      const dir = nodePath.dirname(path);
+      if (dir && dir !== "." && dir !== path) fs.mkdirSync(dir, { recursive: true });
+      const u8 = new Uint8Array(bytes.length);
+      for (let i = 0; i < bytes.length; i++) {
+        const n = Number(bytes[i]);
+        if (!Number.isInteger(n) || n < 0 || n > 255) $fail("バイト値が 0..=255 の範囲外です", 0);
+        u8[i] = n;
+      }
+      fs.writeFileSync(path, u8);
+    } catch (e) {
+      if (e instanceof $RuntimeError) throw e;
+      $fail("ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e)), 0);
+    }
+  },
+};
+
 function $cperform(ctx, op, args, line) {
   let c = ctx;
   while (c !== null && c !== undefined) {
+    if (c.root) {
+      const rfn = $ROOT_OPS[op];
+      if (rfn) return rfn(...args);
+      break;
+    }
     if (c.op === op) return c.fn(...args);
     c = c.up;
   }
@@ -173,8 +220,7 @@ function $cperform(ctx, op, args, line) {
 }
 
 const $ROOT_CONSOLE_CTX = {
-  op: "Console::println",
-  fn: (msg) => { console.log(msg); },
+  root: true,
   up: null,
 };
 
