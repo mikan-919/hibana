@@ -1,5 +1,5 @@
 {
-  description = "Rust environment example";
+  description = "hibana workspace";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
@@ -22,16 +22,12 @@
       {
         formatter = pkgs.nixpkgs-fmt;
         devShells.default = pkgs.stdenv.mkDerivation {
-          name = "rust environment";
+          name = "hibana-env";
           nativeBuildInputs = [
             toolchain
-            pkgs.z3
             pkgs.nodejs
           ];
           RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
-          # build.rs が実行ファイルの rpath に入れる（Z3 のライブラリを FFI で使う）
-          Z3_LIB_DIR = "${pkgs.z3.lib}/lib";
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.z3 ];
         };
       }
     );

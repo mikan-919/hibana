@@ -1,0 +1,10 @@
+[package]
+name = "hibana-check"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hibana-span = { path = "../hibana-span" }
+hibana-syntax = { path = "../hibana-syntax" }
+hibana-hir = { path = "../hibana-hir" }
+hibana-core = { path = "../hibana-core" }

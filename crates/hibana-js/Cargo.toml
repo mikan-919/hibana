@@ -1,0 +1,11 @@
+[package]
+name = "hibana-js"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hibana-span = { path = "../hibana-span" }
+hibana-core = { path = "../hibana-core" }
+
+[dev-dependencies]
+hibana-eval = { path = "../hibana-eval" }
