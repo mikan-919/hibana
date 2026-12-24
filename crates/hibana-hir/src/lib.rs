@@ -1,0 +1,507 @@
+//! HIR（High-level Intermediate Representation）：
+//! マルチモジュール `use` 解決・`pub` 可視性検査・ジェネリック引数解決・糖衣除去済みの中間表現。
+
+use hibana_span::{R, SourceFile, Span};
+pub use hibana_syntax::{BinaryOp, UnaryOp};
+use std::path::Path;
+
+mod loader;
+mod lower;
+mod stdlib;
+
+/// 単一の Surface AST を名前解決・脱糖して HIR へ変換する（インメモリ単一ファイル用、`use std` は自動利用可能）。
+pub fn lower_program(surface: &hibana_syntax::Program) -> R<HirProgram> {
+    loader::load_and_lower_ast(surface, None)
+}
+
+/// エントリファイル文字列と基準ディレクトリ（`use foo::bar` の解決基準）から全モジュールを読み込み、HIR へ変換する。
+pub fn load_and_lower(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram> {
+    loader::load_and_lower_str(entry_src, base_dir)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModuleId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeAliasId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HirStructId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HirEnumId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TraitId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HirFnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HirExternFnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HirLocalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeParamId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EffectParamId(pub u32);
+
+/// 組み込みの `Console` トレイト ID（常に `TraitId(0)` に予約）。
+pub const BUILTIN_CONSOLE_TRAIT: TraitId = TraitId(0);
+
+/// 組み込みの色なし非同期ケイパビリティ `Async` トレイト ID（常に `TraitId(1)` に予約）。
+pub const BUILTIN_ASYNC_TRAIT: TraitId = TraitId(1);
+
+/// エントリモジュール ID（常に `ModuleId(0)`）。
+pub const ENTRY_MODULE: ModuleId = ModuleId(0);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirProgram {
+    pub sources: Vec<SourceFile>,
+    pub modules: Vec<HirModuleInfo>,
+    pub type_aliases: Vec<HirTypeAlias>,
+    pub structs: Vec<HirStruct>,
+    pub enums: Vec<HirEnum>,
+    pub traits: Vec<HirTrait>,
+    pub impls: Vec<HirImpl>,
+    pub extern_fns: Vec<HirExternFn>,
+    pub functions: Vec<HirFn>,
+    pub entry: Option<HirFnId>,
+    /// エントリおよびモジュール内の `test` ケース一覧 `(表示ラベル, 定義モジュール, HirFnId)`。
+    pub tests: Vec<(String, ModuleId, HirFnId)>,
+    /// 組み込み標準ライブラリの `Option<T>` と `Result<T, E>` の EnumId。
+    pub option_enum: HirEnumId,
+    pub result_enum: HirEnumId,
+    pub eq_trait: Option<TraitId>,
+    pub ord_trait: Option<TraitId>,
+    pub display_trait: Option<TraitId>,
+    pub build_trait: Option<TraitId>,
+    pub fs_trait: Option<TraitId>,
+    pub env_trait: Option<TraitId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirModuleInfo {
+    pub id: ModuleId,
+    /// エントリモジュールは `""`、`std` は `"std"`、`support/math.hb` は `"math"`。
+    pub display_prefix: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirTraitBound {
+    pub trait_id: TraitId,
+    pub type_args: Vec<HirType>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirTypeParam {
+    pub id: TypeParamId,
+    pub name: String,
+    pub bounds: Vec<HirTraitBound>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirEffectParam {
+    pub id: EffectParamId,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirTypeAlias {
+    pub id: TypeAliasId,
+    pub module: ModuleId,
+    pub is_pub: bool,
+    pub name: String,
+    pub type_params: Vec<HirTypeParam>,
+    pub ty: HirType,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirStruct {
+    pub id: HirStructId,
+    pub module: ModuleId,
+    pub is_pub: bool,
+    pub name: String,
+    pub type_params: Vec<HirTypeParam>,
+    pub is_tuple: bool,
+    pub fields: Vec<(String, HirType)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirEnum {
+    pub id: HirEnumId,
+    pub module: ModuleId,
+    pub is_pub: bool,
+    pub name: String,
+    pub type_params: Vec<HirTypeParam>,
+    pub variants: Vec<HirVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirVariant {
+    pub name: String,
+    pub fields: Vec<(String, HirType)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirTrait {
+    pub id: TraitId,
+    pub module: ModuleId,
+    pub is_pub: bool,
+    pub name: String,
+    pub type_params: Vec<HirTypeParam>,
+    pub super_traits: Vec<HirTraitBound>,
+    pub methods: Vec<HirTraitMethod>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirTraitMethod {
+    pub name: String,
+    pub self_local: Option<HirLocalId>,
+    pub params: Vec<(HirLocalId, String, HirType)>,
+    pub ret: HirType,
+    pub effects: Option<Vec<HirWithReq>>,
+    pub default_body: Option<HirBlock>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirImpl {
+    pub module: ModuleId,
+    pub type_params: Vec<HirTypeParam>,
+    pub trait_id: TraitId,
+    pub trait_args: Vec<HirType>,
+    pub target_ty: HirType,
+    pub methods: Vec<HirImplMethod>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirImplMethod {
+    pub name: String,
+    pub self_local: HirLocalId,
+    pub self_name: String,
+    pub params: Vec<HirParam>,
+    pub ret: HirType,
+    pub effects: Option<Vec<HirWithReq>>,
+    pub body: HirBlock,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirEffectItem {
+    Trait {
+        trait_id: TraitId,
+        type_args: Vec<HirType>,
+    },
+    Param(EffectParamId),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirWithReq {
+    pub item: HirEffectItem,
+    pub alias: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirParam {
+    pub id: HirLocalId,
+    pub name: String,
+    pub ty: HirType,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssocOwner {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Vec,
+    Ref,
+    Struct(HirStructId),
+    Enum(HirEnumId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirExternFn {
+    pub id: HirExternFnId,
+    pub js_module: String,
+    pub js_name: String,
+    pub is_async: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirFn {
+    pub id: HirFnId,
+    pub module: ModuleId,
+    pub is_pub: bool,
+    pub owner: Option<AssocOwner>,
+    pub name: String,
+    pub type_params: Vec<HirTypeParam>,
+    pub effect_params: Vec<HirEffectParam>,
+    pub params: Vec<HirParam>,
+    pub ret: HirType,
+    pub effects: Option<Vec<HirWithReq>>,
+    pub body: HirBlock,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirType {
+    pub kind: HirTypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirTypeKind {
+    Unit,
+    Int,
+    Float,
+    Bool,
+    Str,
+    Never,
+    SelfTy,
+    Param(TypeParamId),
+    Vec(Box<HirType>),
+    Ref(Box<HirType>),
+    Struct(HirStructId, Vec<HirType>),
+    Enum(HirEnumId, Vec<HirType>),
+    Alias(TypeAliasId, Vec<HirType>),
+    Fn {
+        params: Vec<HirType>,
+        ret: Box<HirType>,
+        effects: Vec<HirWithReq>,
+    },
+    Refine {
+        base: Box<HirType>,
+        binder: HirLocalId,
+        binder_name: String,
+        pred: Box<HirExpr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirPat {
+    pub kind: HirPatKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirPatKind {
+    Wildcard,
+    Bind(HirLocalId, String),
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    /// 構造体パターン（フィールドは宣言順に整列済み、省略フィールドは `Wildcard`）。
+    Struct {
+        struct_id: HirStructId,
+        fields: Vec<HirPat>,
+    },
+    /// 列挙型バリアントパターン。
+    Variant {
+        enum_id: HirEnumId,
+        variant_index: usize,
+        fields: Vec<HirPat>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirMatchArm {
+    pub pat: HirPat,
+    pub body: HirExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirBlock {
+    pub stmts: Vec<HirStmt>,
+    pub tail: Option<Box<HirExpr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirStmt {
+    Let {
+        id: HirLocalId,
+        name: String,
+        mutable: bool,
+        ty: Option<HirType>,
+        init: HirExpr,
+        span: Span,
+    },
+    LetPat {
+        pat: HirPat,
+        init: HirExpr,
+        span: Span,
+    },
+    Assign {
+        target: HirLocalId,
+        name: String,
+        value: HirExpr,
+        span: Span,
+    },
+    While {
+        cond: HirExpr,
+        body: HirBlock,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
+    Return {
+        value: Option<HirExpr>,
+        span: Span,
+    },
+    Expr(HirExpr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BuiltinCall {
+    Len,
+    Push,
+    SetAt,
+    Panic,
+    ToString,
+    /// `refine<TargetTy>(value) -> Result<TargetTy, String>`
+    Refine(Box<HirType>),
+    StrSplit,
+    StrSlice,
+    StrStartsWith,
+    StrChars,
+    StrCode,
+    StrParseInt,
+    FloatSqrt,
+    FloatFloor,
+    RefNew,
+    RefRead,
+    RefWrite,
+    AsyncSleep,
+    AsyncYield,
+    ParallelAll,
+    ParallelJoin,
+    Extern(HirExternFnId),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirWithProvision {
+    pub trait_id: TraitId,
+    pub handler: HirExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirLambdaParam {
+    pub id: HirLocalId,
+    pub name: String,
+    pub ty: Option<HirType>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirExpr {
+    pub kind: HirExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirExprKind {
+    Unit,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Local(HirLocalId),
+    FnRef(HirFnId),
+    Unary {
+        op: UnaryOp,
+        expr: Box<HirExpr>,
+    },
+    Binary {
+        op: BinaryOp,
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    /// `expr?`
+    Try(Box<HirExpr>),
+    Array(Vec<HirExpr>),
+    Index {
+        base: Box<HirExpr>,
+        index: Box<HirExpr>,
+    },
+    Field {
+        base: Box<HirExpr>,
+        field: String,
+    },
+    MethodCall {
+        receiver: Box<HirExpr>,
+        method: String,
+        args: Vec<HirExpr>,
+    },
+    StructLit {
+        struct_id: HirStructId,
+        type_args: Vec<HirType>,
+        fields: Vec<(String, HirExpr)>,
+    },
+    EnumLit {
+        enum_id: HirEnumId,
+        variant_index: usize,
+        type_args: Vec<HirType>,
+        fields: Vec<HirExpr>,
+    },
+    CallFn {
+        callee: HirFnId,
+        type_args: Vec<HirType>,
+        args: Vec<HirExpr>,
+    },
+    CallBuiltin {
+        builtin: BuiltinCall,
+        args: Vec<HirExpr>,
+    },
+    CallEffect {
+        trait_id: TraitId,
+        alias: Option<String>,
+        method: String,
+        args: Vec<HirExpr>,
+    },
+    CallIndirect {
+        callee: Box<HirExpr>,
+        args: Vec<HirExpr>,
+    },
+    Lambda {
+        params: Vec<HirLambdaParam>,
+        ret: Option<HirType>,
+        body: HirBlock,
+    },
+    If {
+        cond: Box<HirExpr>,
+        then_branch: HirBlock,
+        else_branch: Option<Box<HirExpr>>,
+    },
+    Match {
+        scrutinee: Box<HirExpr>,
+        arms: Vec<HirMatchArm>,
+    },
+    Block(HirBlock),
+    With {
+        provisions: Vec<HirWithProvision>,
+        body: HirBlock,
+    },
+    Exit(Box<HirExpr>),
+}

@@ -1,13 +1,16 @@
 # hibana
 
-hibana は Rust で実装した静的型付けの言語です。細分化型（条件を満たす値だけを許す型。条件は Z3 で証明します）、`with` による要求と提供（代数的効果）、トレイト、マクロを持ちます。型検査を通ったプログラムは、インタプリタ、JavaScript で実行すると同じ出力になります。
+hibana は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数ソルバでコンパイル時に証明し、物理表現へアンボクシングします）、`with` による要求と提供（代数的効果と色なし非同期）、単相化ジェネリクス、トレイト、衛生構文拡張マクロ（`syntax` / `macro`）を備えます。
+
+単一の型付き中間表現（`Typed Core IR`）から、インタプリタ・JavaScript（ESM）・WebAssembly・x86-64 ネイティブ実行ファイル（外部リンカ不要の Linux 静的 ELF64 および Windows PE32+ `.exe`）の 4 系統すべてへ同一の意味論で出力します。
 
 ```
-// 条件を満たす値だけを許す型。条件はコンパイル時に証明する
-type Pos = int[x -> x > 0]
+pub type Pos = int[x -> x > 0]
+pub type Byte = int[x -> 0 <= x && x <= 255]
 
 // 添字 v[i] は 0 <= i && i < len(v) の証明が要る
-fn sum(v: Vec<Pos>) -> int {
+// Byte 区間証明により JS では Uint8Array、Native/WASM では即値アンボクシングされる
+fn sum(v: Vec<Byte>) -> int {
     let mut s = 0
     let mut i: int[x -> x >= 0] = 0
     while i < len(v) {
@@ -18,49 +21,52 @@ fn sum(v: Vec<Pos>) -> int {
 }
 
 fn main() {
-    let v: Vec<Pos> = [3, 1, 4]
+    let v: Vec<Byte> = [3, 1, 4]
     put(sum(v))
-    // let w: Vec<Pos> = [1, 0] は 0 > 0 を証明できないので型エラー
 }
 ```
 
-## 機能
+## CLI と実行方法
 
-- 型: ジェネリクス、細分化型、`with` による要求と提供（代数的効果）、トレイト
-- マクロ: `syntax` と `macro` の宣言で文法を拡張する。展開の中で束縛した名前は付け替え、呼び出し側の変数を捕まえない
-- 実行: インタプリタ、JavaScript、共通の IR を経由した WebAssembly とネイティブ出力
-- 道具: フォーマッタ、テストランナー
-
-## 動かす
-
-Nix の flake で開発環境（Rust、Z3、Node.js）を作ります。
+Nix の flake で開発環境（Rust ツールチェーンと検証用 Node.js のみ。外部 C/C++ ライブラリ不要）を用意します。
 
 ```sh
-nix develop -c cargo build
-nix develop -c cargo run -q -- examples/first.hb       # 機能を組み合わせた例。色と1桁の整数を入力する
-nix develop -c cargo run -q -- tests/programs/types/refine.hb      # インタプリタで実行
-nix develop -c cargo run -q -- test tests/programs/stdlib/stdlib.hb # Hibana のテストを実行
-nix develop -c cargo test
+nix develop -c cargo build --release
+
+# 実行・検査・テスト・整形・AI向け説明書
+hibana instruction                       # AI エージェント向け Quickstart & トピック目次
+hibana instruction refine effects        # 必要なトピックだけ段階表示（all / --skill-md 対応）
+hibana examples/first.hb
+hibana check examples/first.hb
+hibana test tests/programs/stdlib/stdlib.hb
+hibana fmt examples/first.hb
+
+# マルチターゲットビルド（外部リンカ不要）
+hibana build examples/first.hb                           # ホスト OS ネイティブ実行ファイル
+hibana build examples/first.hb -t linux-x64 -o dist/app  # Linux x86-64 静的 ELF64
+hibana build examples/first.hb -t windows-x64 -o dist/app.exe # Windows x86-64 PE32+ .exe
+hibana build examples/first.hb -t js -o dist/app.mjs     # JavaScript (ESM)
+hibana build examples/first.hb -t wasm -o dist/app.wasm  # WebAssembly (+ --exports で .mjs/.d.mts/.abi.json 同梱)
 ```
 
-## ソース構成
+## ワークスペース構成（`crates/`）
 
-Rust の実装は `src/` 内で役割ごとに分けています。
+`Cargo.lock` はワークスペース内の以下 10 クレートのみで構成され、外部サードパーティクレートへの依存は 0 です。すべてのバックエンドは `hibana-core` と `hibana-span` のみに依存し、フロントエンドや型検査器の内部状態を参照しません。
 
-- `frontend/`: 字句・構文解析、名前解決、マクロ展開
-- `check/`: 型検査と Z3 による証明
-- `backend/`: インタプリタ、JavaScript、共通の IR、WebAssembly、ネイティブ出力
-- `tooling/`: フォーマッタ
-- `cli/`: CLI のコマンド処理と統合的なテスト
+| クレート | 役割 |
+|---|---|
+| `hibana-span` | ソース位置（`Span`）と共通エラー表現 |
+| `hibana-syntax` | 字句・構文解析、衛生 `syntax` / `macro` 展開、決定論的フォーマッタ（`fmt`） |
+| `hibana-hir` | マルチファイル `use` モジュール解決、名前解決、糖衣除去、組込 `std` ローダ |
+| `hibana-check` | 型推論、純 Rust 無限精度区間/LIA/有理数ソルバ、単相化、`match` 網羅性検査、`with` 効果解決、関数単位証明キャッシュ |
+| `hibana-core` | 唯一の意味論の正本 `Typed Core IR`（`PhysicalRep` / `OverflowMode`）、1-Walk Quick 最適化パス、IR 自己検算器 |
+| `hibana-eval` | `Typed Core IR` 直接評価器 |
+| `hibana-js` | `Typed Core IR` からの JavaScript (ESM) 生成器（色なし非同期の自動 `async`/`await` 降下、`Number`/`Uint8Array`/`BigInt` 出力分け） |
+| `hibana-wasm` | 純 Rust WebAssembly バイナリエンコーダおよび JS/TS 境界グルー生成器 |
+| `hibana-native` | Linear Scan レジスタ割り当て＋自己検算器を備えた純 Rust x86-64 機械語生成器（Linux 静的 ELF64 / Windows PE32+ `.exe` 直接出力） |
+| `hibana` | CLI（`run` / `check` / `build` / `test` / `fmt`）およびパイプライン統合 API |
 
-`src/lib.rs` と `src/main.rs` が入口で、`pipeline.rs` はコンパイルの各段階、`error.rs` は共通のエラー表現を扱います。標準ライブラリは `lib/` にあります。
+## ドキュメント
 
-## 文書
-
-- [プロジェクト概要](docs/overview.md)
-- [入門](docs/tutorial.md)
 - [言語仕様](docs/spec.md)
-- [開発ロードマップ](docs/roadmap.md)
-- [用語集](GLOSSARY.md)
-- [WebAssembly](docs/wasm.md)
-- [カテゴリ別の例](tests/programs/README.md)
+- [アーキテクチャ設計と Typed Core IR 定義](docs/architecture.md)

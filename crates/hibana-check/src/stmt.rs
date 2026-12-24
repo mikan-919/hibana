@@ -1,0 +1,472 @@
+//! ブロック・文・`if` 条件分岐の型検査と Z3 分岐事実伝播。
+
+use crate::effects::{collect_mutated_locals_block, collect_mutated_locals_expr};
+use crate::mono::{CheckedExpr, FnChecker, LocalEntry};
+use crate::refine::{cast_expr_rep, expr_to_block, stmt_diverges};
+use crate::smt::SymTerm;
+use crate::ty::{Ty, collect_type_facts, join_int_rep};
+use hibana_core::{Block, Expr, ExprKind, IntRep, PhysicalRep, Stmt};
+use hibana_hir::{HirBlock, HirExpr, HirStmt};
+use hibana_span::{Error, R, Span};
+
+impl<'g, 'a> FnChecker<'g, 'a> {
+    pub fn check_block(
+        &mut self,
+        block: &HirBlock,
+        expected: Option<(&Ty, &PhysicalRep)>,
+        span: Span,
+    ) -> R<(Block, Ty, SymTerm)> {
+        let saved_facts_len = self.facts.len();
+        let saved_local_keys: Vec<_> = self.locals.keys().copied().collect();
+        let mut core_stmts = Vec::with_capacity(block.stmts.len());
+        let mut diverged = false;
+
+        for s in &block.stmts {
+            self.check_stmt_into(s, &mut core_stmts)?;
+            if core_stmts.last().is_some_and(stmt_diverges) {
+                diverged = true;
+            }
+        }
+
+        let (tail_core, ty, sym, rep) = if let Some(tail_expr) = &block.tail {
+            let checked = self.check_expr(tail_expr, expected.map(|(t, _)| t))?;
+            if let Some((exp_ty, exp_rep)) = expected {
+                let sym = checked.sym.clone();
+                let coerced = self.coerce_to(checked, exp_ty, exp_rep, tail_expr.span)?;
+                (
+                    Some(Box::new(coerced)),
+                    exp_ty.clone(),
+                    sym,
+                    exp_rep.clone(),
+                )
+            } else {
+                let r = checked.core.rep.clone();
+                (Some(Box::new(checked.core)), checked.ty, checked.sym, r)
+            }
+        } else if diverged {
+            let rep = expected
+                .map(|(_, r)| r.clone())
+                .unwrap_or(PhysicalRep::Never);
+            let ty = expected.map(|(t, _)| t.clone()).unwrap_or(Ty::Never);
+            (None, ty, SymTerm::Bool(false), rep)
+        } else {
+            if let Some((exp_ty, _)) = expected
+                && *exp_ty.unrefine() != Ty::Unit
+            {
+                self.g
+                    .verify_subtype(&self.facts, &Ty::Unit, &SymTerm::Int(0), exp_ty, span)?;
+            }
+            (None, Ty::Unit, SymTerm::Int(0), PhysicalRep::Unit)
+        };
+
+        self.facts.truncate(saved_facts_len);
+        self.locals.retain(|k, _| saved_local_keys.contains(k));
+        Ok((
+            Block {
+                stmts: core_stmts,
+                tail: tail_core,
+                rep,
+            },
+            ty,
+            sym,
+        ))
+    }
+
+    fn check_stmt_into(&mut self, stmt: &HirStmt, out: &mut Vec<Stmt>) -> R<()> {
+        match stmt {
+            HirStmt::Let {
+                id,
+                name,
+                mutable,
+                ty: ann_ty,
+                init,
+                span,
+            } => {
+                let explicit_ty = match ann_ty {
+                    Some(t) => Some(self.resolve_local_type(t)?),
+                    None => None,
+                };
+                let init_checked = self.check_expr(init, explicit_ty.as_ref())?;
+                let (var_ty, var_rep, init_core, var_sym) = if let Some(ety) = explicit_ty {
+                    let erep = self.g.physical_rep_of_ty(&ety, &self.facts)?;
+                    let init_sym = init_checked.sym.clone();
+                    let coerced = self.coerce_to(init_checked, &ety, &erep, *span)?;
+                    let sv = self.g.fresh_sym_var();
+                    let st = if *ety.unrefine() == Ty::Float {
+                        SymTerm::FloatVar(sv)
+                    } else {
+                        SymTerm::Var(sv)
+                    };
+                    collect_type_facts(&ety, &st, &mut self.facts);
+                    self.bind_value_equality_fact(&ety, &st, &init_sym);
+                    (ety, erep, coerced, st)
+                } else {
+                    let base_ty = if *mutable && self.mutated_in_fn.contains(id) {
+                        init_checked.ty.unrefine().clone()
+                    } else {
+                        init_checked.ty.clone()
+                    };
+                    let sv = self.g.fresh_sym_var();
+                    let st = if *base_ty.unrefine() == Ty::Float {
+                        SymTerm::FloatVar(sv)
+                    } else {
+                        SymTerm::Var(sv)
+                    };
+                    let rep = if *mutable
+                        && self.mutated_in_fn.contains(id)
+                        && matches!(base_ty.unrefine(), Ty::Int)
+                    {
+                        PhysicalRep::Int(IntRep::Int64)
+                    } else {
+                        init_checked.core.rep.clone()
+                    };
+                    let coerced = cast_expr_rep(init_checked.core, &rep, *span);
+                    collect_type_facts(&base_ty, &st, &mut self.facts);
+                    self.bind_value_equality_fact(&base_ty, &st, &init_checked.sym);
+                    (base_ty, rep, coerced, st)
+                };
+
+                let core_id = self.g.fresh_core_local();
+                self.locals.insert(
+                    *id,
+                    LocalEntry {
+                        core_id,
+                        name: name.clone(),
+                        mutable: *mutable,
+                        ty: var_ty,
+                        rep: var_rep.clone(),
+                        sym: var_sym,
+                    },
+                );
+                out.push(Stmt::Let {
+                    id: core_id,
+                    name: name.clone(),
+                    mutable: *mutable,
+                    rep: var_rep,
+                    init: init_core,
+                    span: *span,
+                });
+            }
+            HirStmt::LetPat { pat, init, span } => {
+                let init_checked = self.check_expr(init, None)?;
+                self.lower_let_pat(pat, init_checked, *span, out)?;
+            }
+            HirStmt::Assign {
+                target,
+                value,
+                span,
+                ..
+            } => {
+                let entry = self
+                    .locals
+                    .get(target)
+                    .cloned()
+                    .ok_or_else(|| Error::new("未定義の変数への代入").at(*span))?;
+                let val_checked = self.check_expr(value, Some(&entry.ty))?;
+                let val_sym = val_checked.sym.clone();
+                let coerced = self.coerce_to(val_checked, &entry.ty, &entry.rep, *span)?;
+                let new_sv = self.g.fresh_sym_var();
+                let new_st = if *entry.ty.unrefine() == Ty::Float {
+                    SymTerm::FloatVar(new_sv)
+                } else {
+                    SymTerm::Var(new_sv)
+                };
+                collect_type_facts(&entry.ty, &new_st, &mut self.facts);
+                self.bind_value_equality_fact(&entry.ty, &new_st, &val_sym);
+                if let Some(slot) = self.locals.get_mut(target) {
+                    slot.sym = new_st;
+                }
+                out.push(Stmt::Assign {
+                    target: entry.core_id,
+                    value: coerced,
+                    span: *span,
+                });
+            }
+            HirStmt::While { cond, body, span } => {
+                let mut mutated = collect_mutated_locals_block(body);
+                collect_mutated_locals_expr(cond, &mut mutated);
+                for mid in &mutated {
+                    if let Some(slot) = self.locals.get_mut(mid) {
+                        let fresh_sv = self.g.fresh_sym_var();
+                        let fresh_st = if *slot.ty.unrefine() == Ty::Float {
+                            SymTerm::FloatVar(fresh_sv)
+                        } else {
+                            SymTerm::Var(fresh_sv)
+                        };
+                        let ty_clone = slot.ty.clone();
+                        slot.sym = fresh_st.clone();
+                        collect_type_facts(&ty_clone, &fresh_st, &mut self.facts);
+                    }
+                }
+
+                let cond_checked = self.check_expr(cond, Some(&Ty::Bool))?;
+                let cond_sym = cond_checked.sym.clone();
+                let cond_core =
+                    self.coerce_to(cond_checked, &Ty::Bool, &PhysicalRep::Bool, cond.span)?;
+
+                let saved_facts_len = self.facts.len();
+                self.facts.push(cond_sym);
+                self.loop_depth += 1;
+                let (body_core, _, _) = self.check_block(body, None, body.span)?;
+                self.loop_depth -= 1;
+                self.facts.truncate(saved_facts_len);
+
+                for mid in &mutated {
+                    if let Some(slot) = self.locals.get_mut(mid) {
+                        let fresh_sv = self.g.fresh_sym_var();
+                        let fresh_st = SymTerm::Var(fresh_sv);
+                        let ty_clone = slot.ty.clone();
+                        slot.sym = fresh_st.clone();
+                        collect_type_facts(&ty_clone, &fresh_st, &mut self.facts);
+                    }
+                }
+
+                out.push(Stmt::While {
+                    cond: cond_core,
+                    body: body_core,
+                    span: *span,
+                });
+            }
+            HirStmt::Break { span } => {
+                if self.loop_depth == 0 {
+                    return self.g.err("break はループの中でだけ使えます", *span);
+                }
+                out.push(Stmt::Break { span: *span });
+            }
+            HirStmt::Continue { span } => {
+                if self.loop_depth == 0 {
+                    return self.g.err("continue はループの中でだけ使えます", *span);
+                }
+                out.push(Stmt::Continue { span: *span });
+            }
+            HirStmt::Return { value, span } => {
+                if self.exit_target.is_some() {
+                    return self.g.err(
+                        "with で提供する無名関数の中では return の代わりに値を返すか exit を使ってください",
+                        *span,
+                    );
+                }
+                let ret_ty = self.ret_ty.clone();
+                let ret_rep = self.ret_rep.clone();
+                match value {
+                    Some(v) => {
+                        let checked = self.check_expr(v, Some(&ret_ty))?;
+                        let coerced = self.coerce_to(checked, &ret_ty, &ret_rep, *span)?;
+                        out.push(Stmt::Return {
+                            value: Some(coerced),
+                            span: *span,
+                        });
+                    }
+                    None => {
+                        self.g.verify_subtype(
+                            &self.facts,
+                            &Ty::Unit,
+                            &SymTerm::Int(0),
+                            &ret_ty,
+                            *span,
+                        )?;
+                        out.push(Stmt::Return {
+                            value: None,
+                            span: *span,
+                        });
+                    }
+                }
+            }
+            HirStmt::Expr(e) => {
+                let checked = self.check_expr(e, None)?;
+                out.push(Stmt::Expr(checked.core));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_if_expr(
+        &mut self,
+        cond: &HirExpr,
+        then_branch: &HirBlock,
+        else_branch: Option<&HirExpr>,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> R<CheckedExpr> {
+        let c_cond = self.check_expr(cond, Some(&Ty::Bool))?;
+        let cond_sym = c_cond.sym.clone();
+        let cond_core = self.coerce_to(c_cond, &Ty::Bool, &PhysicalRep::Bool, cond.span)?;
+
+        let exp_pair = match expected {
+            Some(t) => Some((t, self.g.physical_rep_of_ty(t, &self.facts)?)),
+            None => None,
+        };
+        let exp_ref = exp_pair.as_ref().map(|(t, r)| (*t, r));
+
+        let saved_len = self.facts.len();
+        let saved_syms = self.local_sym_env();
+        self.facts.push(cond_sym.clone());
+        let (mut then_blk, then_ty, _) =
+            self.check_block(then_branch, exp_ref, then_branch.span)?;
+        let then_syms = self.local_sym_env();
+        self.restore_local_syms(&saved_syms);
+        self.facts.truncate(saved_len);
+
+        if let Some(els_expr) = else_branch {
+            self.facts.push(SymTerm::not(cond_sym));
+            let els_hint = expected.or({
+                if then_ty != Ty::Never {
+                    Some(&then_ty)
+                } else {
+                    None
+                }
+            });
+            let els_checked = self.check_expr(els_expr, els_hint)?;
+            let els_syms = self.local_sym_env();
+            self.restore_local_syms(&saved_syms);
+            self.facts.truncate(saved_len);
+
+            let (join_ty, join_rep) = if let Some((et, er)) = exp_pair {
+                (et.clone(), er)
+            } else {
+                self.join_branch_types(
+                    &then_ty,
+                    &then_blk.rep,
+                    &els_checked.ty,
+                    &els_checked.core.rep,
+                    span,
+                )?
+            };
+
+            then_blk = self
+                .g
+                .coerce_block_rep(then_blk, &join_rep, then_branch.span);
+            let els_core = if let Some(et) = expected {
+                self.coerce_to(els_checked, et, &join_rep, els_expr.span)?
+            } else {
+                self.g
+                    .coerce_expr_rep(els_checked.core, &join_rep, els_expr.span)
+            };
+            let els_blk = expr_to_block(els_core, join_rep.clone());
+            self.invalidate_mutated_branch_locals(&saved_syms, &then_syms, Some(&els_syms));
+            let res_sym = self.g.fresh_opaque();
+            collect_type_facts(&join_ty, &res_sym, &mut self.facts);
+            Ok(CheckedExpr {
+                core: Expr::new(
+                    ExprKind::If {
+                        cond: Box::new(cond_core),
+                        then_branch: then_blk,
+                        else_branch: Some(els_blk),
+                    },
+                    join_rep,
+                    span,
+                ),
+                ty: join_ty,
+                sym: res_sym,
+            })
+        } else {
+            if let Some(et) = expected
+                && *et.unrefine() != Ty::Unit
+            {
+                return self.g.err("else の無い if 式は値を返せません", span);
+            }
+            if then_blk.rep == PhysicalRep::Never {
+                // `then` 分岐が必ず脱出する（`return` / `break` / `continue` / `panic`）なら、後続コードは `else` 側（`!cond`）でのみ到達する！
+                self.facts.push(SymTerm::not(cond_sym));
+                return Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::If {
+                            cond: Box::new(cond_core),
+                            then_branch: then_blk,
+                            else_branch: None,
+                        },
+                        PhysicalRep::Unit,
+                        span,
+                    ),
+                    ty: Ty::Unit,
+                    sym: SymTerm::Int(0),
+                });
+            }
+            self.invalidate_mutated_branch_locals(&saved_syms, &then_syms, None);
+            // `unless false { 'v' }` のように `else` なしで `then` が `unit` 以外の値を返す式でも、文または `put(...)` 引数では `unit` として扱う（v0.1 template.hb 準拠: then の末尾値は評価して捨てる）
+            if *then_ty.unrefine() != Ty::Unit
+                && let Some(tail_e) = then_blk.tail.take()
+            {
+                then_blk.stmts.push(Stmt::Expr(*tail_e));
+                then_blk.rep = PhysicalRep::Unit;
+            }
+            Ok(CheckedExpr {
+                core: Expr::new(
+                    ExprKind::If {
+                        cond: Box::new(cond_core),
+                        then_branch: then_blk,
+                        else_branch: None,
+                    },
+                    PhysicalRep::Unit,
+                    span,
+                ),
+                ty: Ty::Unit,
+                sym: SymTerm::Int(0),
+            })
+        }
+    }
+
+    fn restore_local_syms(
+        &mut self,
+        saved: &std::collections::HashMap<hibana_hir::HirLocalId, SymTerm>,
+    ) {
+        for (lid, sym) in saved {
+            if let Some(slot) = self.locals.get_mut(lid) {
+                slot.sym = sym.clone();
+            }
+        }
+    }
+
+    fn invalidate_mutated_branch_locals(
+        &mut self,
+        saved: &std::collections::HashMap<hibana_hir::HirLocalId, SymTerm>,
+        then_syms: &std::collections::HashMap<hibana_hir::HirLocalId, SymTerm>,
+        els_syms: Option<&std::collections::HashMap<hibana_hir::HirLocalId, SymTerm>>,
+    ) {
+        let mut changed = Vec::new();
+        for (lid, orig) in saved {
+            let t_diff = then_syms.get(lid).is_some_and(|s| s != orig);
+            let e_diff = els_syms.and_then(|m| m.get(lid)).is_some_and(|s| s != orig);
+            if t_diff || e_diff {
+                changed.push(*lid);
+            }
+        }
+        for lid in changed {
+            if let Some(slot) = self.locals.get_mut(&lid) {
+                let fresh_sv = self.g.fresh_sym_var();
+                let fresh_st = if *slot.ty.unrefine() == Ty::Float {
+                    SymTerm::FloatVar(fresh_sv)
+                } else {
+                    SymTerm::Var(fresh_sv)
+                };
+                let ty_clone = slot.ty.clone();
+                slot.sym = fresh_st.clone();
+                collect_type_facts(&ty_clone, &fresh_st, &mut self.facts);
+            }
+        }
+    }
+
+    fn join_branch_types(
+        &self,
+        t1: &Ty,
+        r1: &PhysicalRep,
+        t2: &Ty,
+        r2: &PhysicalRep,
+        span: Span,
+    ) -> R<(Ty, PhysicalRep)> {
+        if *t1 == Ty::Never {
+            return Ok((t2.clone(), r2.clone()));
+        }
+        if *t2 == Ty::Never {
+            return Ok((t1.clone(), r1.clone()));
+        }
+        self.g
+            .verify_base_compatible(t1.unrefine(), t2.unrefine(), span)?;
+        let base_ty = t1.unrefine().clone();
+        let rep = match (r1, r2) {
+            (PhysicalRep::Int(a), PhysicalRep::Int(b)) => PhysicalRep::Int(join_int_rep(*a, *b)),
+            _ => r1.clone(),
+        };
+        Ok((base_ty, rep))
+    }
+}

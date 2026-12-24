@@ -1,0 +1,40 @@
+//! 型検査・純 Rust 無限精度区間/LIA 証明・単相化・`match` 網羅性検査・`with` 効果解決・Typed Core IR 生成。
+
+mod builtin;
+pub mod cache;
+mod call;
+mod closure;
+mod decl;
+mod effects;
+mod expr;
+mod mono;
+mod pattern;
+mod pattern_matrix;
+mod refine;
+pub mod smt;
+pub mod solver;
+mod stmt;
+#[cfg(test)]
+mod tests;
+mod traits;
+mod ty;
+
+use hibana_core::{FnId, Program};
+use hibana_hir::{HirFnId, HirProgram};
+use hibana_span::R;
+use std::collections::HashMap;
+
+pub use mono::CheckOptions;
+
+/// HIR プログラムを検査し、単相化・証明済みの Typed Core IR を生成する。
+pub fn check_and_lower(hir: &HirProgram) -> R<Program> {
+    mono::check_and_lower_with_options(hir, CheckOptions::default()).map(|(p, _)| p)
+}
+
+/// オプション付きで HIR を検査・単相化し、Typed Core IR とトップレベル関数の `HirFnId -> FnId` 対応表を返す。
+pub fn check_and_lower_with_options(
+    hir: &HirProgram,
+    opts: CheckOptions,
+) -> R<(Program, HashMap<HirFnId, FnId>)> {
+    mono::check_and_lower_with_options(hir, opts)
+}

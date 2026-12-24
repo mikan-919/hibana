@@ -1,0 +1,7 @@
+[package]
+name = "hibana-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hibana-span = { path = "../hibana-span" }
