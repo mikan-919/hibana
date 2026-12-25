@@ -47,7 +47,7 @@ pub enum Shape {
 }
 
 // ==========================================
-// 4. Trait と Capability (with)
+// 4. Trait と Capability (with ... in)
 // ==========================================
 
 impl Display for Point {
@@ -63,46 +63,30 @@ impl Display for UserId {
     }
 }
 
-pub trait Logger {
-    fn log(self, msg: String) with {}
-}
-
-struct SimpleLogger {}
-impl Logger for SimpleLogger {
-    fn log(self, msg: String) {
-        put(msg)
-    }
-}
-
-struct PrefixLogger {
-    prefix: String,
-}
-impl Logger for PrefixLogger {
-    fn log(self, msg: String) {
-        put(self.prefix + msg)
-    }
+pub capability Logger {
+    fn log(msg: String) with Console
 }
 
 // ==========================================
-// 5. ロジック (Z3 検証 & with による依存注入)
+// 5. ロジック (純 Rust LIA 検証 & with による依存注入)
 // ==========================================
 
-// 公開関数は with を明示する。with {} は要求が無いことを表す。Z3 によりゼロ除算が起きないことが静的に保証される
+// 公開関数は with を明示する。with {} は要求が無いことを表す。ゼロ除算が起きないことが静的に保証される
 pub fn safe_div(a: int, b: NonZero) -> int with {} {
     a / b
 }
 
-// Logger コンテキストを要求する関数
-pub fn describe_shape(shape: Shape) with Logger(logger) {
+// Logger ケイパビリティを要求する関数
+pub fn describe_shape(shape: Shape) with Logger, Console {
     match shape {
         Shape::Circle(center, r) -> {
-            logger.log('Circle at ' + center.to_string() + ', r=' + r.to_string())
+            Logger::log('Circle at ' + center.to_string() + ', r=' + r.to_string())
         }
         Shape::Rect(p1, p2) -> {
-            logger.log('Rect from ' + p1.to_string() + ' to ' + p2.to_string())
+            Logger::log('Rect from ' + p1.to_string() + ' to ' + p2.to_string())
         }
         Shape::Empty -> {
-            logger.log('Empty shape')
+            Logger::log('Empty shape')
         }
     }
 }
@@ -113,7 +97,7 @@ pub fn describe_shape(shape: Shape) with Logger(logger) {
 
 // 実行時にしか分からない失敗は Result で返す
 pub fn parse_digit(s: String) -> Result<Digit, String> with {} {
-    let n = parse_int(s)?
+    let n = s.parse_int()?
     if 0 <= n && n < 10 {
         // この中では n が Digit だと証明できる
         Ok(n)
@@ -143,41 +127,41 @@ test 'first showcase' {
 fn main() {
     put('Hello, world!')
 
-    // カスタム構文マクロ (@section) × std::math
+    // カスタム構文マクロ (@section) × std::math (UFCS も利用可能)
     let x = 10.0
     let y = 20.0
     @section('math test') {
         put(math::sqrt(x + y ** 2.0).to_string())
-        put(floor(y / 3.0).to_string())
+        put((y / 3.0).floor().to_string())
     }
 
-    // マクロ展開 × Z3 のパス依存検証
+    // マクロ展開 × パス依存細分化検証
     let uid = UserId(1)
     put('uid = ' + uid.to_string())
     let d: Digit = 5
     unless d == 0 {
-        // Unless 展開後の !(d == 0) を Z3 が仮定に積むため NonZero として通る
+        // Unless 展開後の !(d == 0) を仮定に積むため NonZero として通る
         put('100 / d = ' + safe_div(100, d).to_string())
     }
 
-    // with スコープによる Trait 実装の差し替え
+    // with ... in スコープによるケイパビリティ実装の差し替え
     let circle = Shape::Circle(Point { x: 0.0, y: 0.0 }, 10.0)
 
-    with Logger(SimpleLogger {}) {
+    with Logger { log(msg) -> put(msg) } in {
         describe_shape(circle)
     }
 
-    with Logger(PrefixLogger { prefix: '[DEBUG] ' }) {
+    with Logger { log(msg) -> put('[DEBUG] ' + msg) } in {
         describe_shape(Shape::Empty)
     }
 
     // Ref<T> と for .. in ループ
-    let acc = new_ref(0)
+    let acc = Ref::new(0)
     let digits: Vec<Digit> = [1, 3, 5, 7]
     for v in digits {
-        write(acc, read(acc) + v)
+        acc.update({ cur -> cur + v })
     }
-    put(`sum of digits = {read(acc)}`)
+    put(`sum of digits = {acc.get()}`)
 
     // Result を match で剥く
     for sample in ['7', '42'] {

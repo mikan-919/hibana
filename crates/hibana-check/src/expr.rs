@@ -5,7 +5,9 @@ use crate::refine::cast_expr_rep;
 use crate::smt::SymTerm;
 use crate::ty::{SubstEnv, Ty, collect_type_facts, join_int_rep};
 use hibana_core::{Block, CmpOp, EffectOpId, Expr, ExprKind, IntRep, Lit, Param, PhysicalRep};
-use hibana_hir::{HirEnumId, HirExpr, HirExprKind, HirStructId, HirType, TraitId, UnaryOp};
+use hibana_hir::{
+    BUILTIN_FAIL_TRAIT, HirEnumId, HirExpr, HirExprKind, HirStructId, HirType, TraitId, UnaryOp,
+};
 use hibana_span::{Error, R, Span};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -185,7 +187,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
             HirExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, span),
-            HirExprKind::Try(inner) => self.check_try_expr(inner, span),
+            HirExprKind::Propagate {
+                expr: inner,
+                err_map,
+            } => self.check_propagate(inner, err_map.as_ref(), span),
+            HirExprKind::TryBlock(b) => self.check_try_block(b, expected, span),
             HirExprKind::Array(elems) => self.check_array_expr(elems, expected, span),
             HirExprKind::Index { base, index } => {
                 let c_vec = self.check_expr(base, None)?;
@@ -269,10 +275,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 })
             }
             HirExprKind::MethodCall {
+                from_mod,
                 receiver,
                 method,
                 args,
-            } => self.check_method_call(receiver, method, args, expected, span),
+            } => self.check_method_call(*from_mod, receiver, method, args, expected, span),
             HirExprKind::CallFn {
                 callee,
                 type_args,
@@ -320,9 +327,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             HirExprKind::Exit(val_expr) => {
                 let Some((hid, exp_opt, _)) = self.exit_target.clone() else {
-                    return self
-                        .g
-                        .err("exit は with で提供する無名関数の中でだけ使えます", span);
+                    return self.g.err("exit は with ハンドラの中でだけ使えます", span);
                 };
                 let c_val = self.check_expr(val_expr, exp_opt.as_ref())?;
                 let final_val = if let Some(et) = &exp_opt {
@@ -350,83 +355,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
-    fn check_method_call(
-        &mut self,
-        receiver: &HirExpr,
-        method: &str,
-        args: &[HirExpr],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> R<CheckedExpr> {
-        let c_recv = self.check_expr(receiver, None)?;
-        if method == "to_string"
-            && args.is_empty()
-            && matches!(
-                c_recv.ty.unrefine(),
-                Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Unit
-            )
-        {
-            return Ok(CheckedExpr {
-                core: Expr::new(
-                    ExprKind::ToString(Box::new(c_recv.core)),
-                    PhysicalRep::Str,
-                    span,
-                ),
-                ty: Ty::Str,
-                sym: self.g.fresh_opaque(),
-            });
-        }
-        if let Some(sig) = self
-            .g
-            .resolve_method_call(&c_recv.ty, method, expected, span)?
-        {
-            if 1 + args.len() != sig.param_tys.len() {
-                return self.g.err("メソッドの引数数が一致しません", span);
-            }
-            for eff in &sig.effects {
-                self.require_effect(TraitId(eff.trait_id), None, span)?;
-            }
-            let mut core_args = Vec::with_capacity(1 + args.len());
-            core_args.push(cast_expr_rep(
-                c_recv.core,
-                &sig.param_reps[0],
-                receiver.span,
-            ));
-            for (i, a) in args.iter().enumerate() {
-                let pty = &sig.param_tys[1 + i];
-                let prep = &sig.param_reps[1 + i];
-                let ca = self.check_expr(a, Some(pty))?;
-                core_args.push(self.coerce_to(ca, pty, prep, a.span)?);
-            }
-            let sym = self.g.fresh_opaque();
-            collect_type_facts(&sig.ret_ty, &sym, &mut self.facts);
-            return Ok(CheckedExpr {
-                core: Expr::new(
-                    ExprKind::CallDirect {
-                        callee: sig.core_id,
-                        args: core_args,
-                    },
-                    sig.ret_rep,
-                    span,
-                ),
-                ty: sig.ret_ty,
-                sym,
-            });
-        }
-        if method == "to_string" && args.is_empty() {
-            return Ok(CheckedExpr {
-                core: Expr::new(
-                    ExprKind::ToString(Box::new(c_recv.core)),
-                    PhysicalRep::Str,
-                    span,
-                ),
-                ty: Ty::Str,
-                sym: self.g.fresh_opaque(),
-            });
-        }
-        self.g.err(format!("未定義のメソッド: {method}"), span)
-    }
-
     fn check_call_effect(
         &mut self,
         trait_id: TraitId,
@@ -435,15 +363,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         args: &[HirExpr],
         span: Span,
     ) -> R<CheckedExpr> {
-        self.require_effect(trait_id, alias, span)?;
         let htr = self.g.traits_hir[&trait_id];
         let tr_m = htr
             .methods
             .iter()
             .find(|m| m.name == method)
-            .ok_or_else(|| Error::new("未定義のトレイト操作").at(span))?;
+            .ok_or_else(|| Error::new("未定義のケイパビリティ操作").at(span))?;
         if args.len() != tr_m.params.len() {
-            return self.g.err("要求操作の引数数が一致しません", span);
+            return self.g.err("ケイパビリティ操作の引数数が一致しません", span);
         }
         let mut tr_subst = SubstEnv::default();
         let mut checked_args = Vec::with_capacity(args.len());
@@ -459,6 +386,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let ca = self.check_expr(a, exp_opt.as_ref())?;
             let _ = self.g.match_hir_type_pattern(phty, &ca.ty, &mut tr_subst)?;
             checked_args.push((ca, a.span));
+        }
+        if trait_id == BUILTIN_FAIL_TRAIT {
+            if let Some((ca, _)) = checked_args.first() {
+                self.require_fail_with_error_ty(&ca.ty, span)?;
+            } else {
+                self.require_effect(trait_id, alias, span)?;
+            }
+        } else {
+            self.require_effect(trait_id, alias, span)?;
         }
         let mut core_args = Vec::with_capacity(args.len());
         for ((ca, asp), (_, _, phty)) in checked_args.into_iter().zip(&tr_m.params) {
@@ -508,7 +444,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return self.g.err("関数呼び出しの引数数が一致しません", span);
         }
         for eff in &fn_effs {
-            self.require_effect(TraitId(eff.trait_id), None, span)?;
+            self.require_effect_inst(eff, span)?;
         }
         let PhysicalRep::Fn {
             params: p_reps,

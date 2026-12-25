@@ -49,11 +49,14 @@ pub struct TypeParamId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EffectParamId(pub u32);
 
-/// 組み込みの `Console` トレイト ID（常に `TraitId(0)` に予約）。
+/// 組み込みの `Console` ケイパビリティ ID（常に `TraitId(0)` に予約）。
 pub const BUILTIN_CONSOLE_TRAIT: TraitId = TraitId(0);
 
-/// 組み込みの色なし非同期ケイパビリティ `Async` トレイト ID（常に `TraitId(1)` に予約）。
+/// 組み込みの色なし非同期ケイパビリティ `Async` ID（常に `TraitId(1)` に予約）。
 pub const BUILTIN_ASYNC_TRAIT: TraitId = TraitId(1);
+
+/// 組み込みの失敗送出ケイパビリティ `Fail<E>` ID（常に `TraitId(2)` に予約）。
+pub const BUILTIN_FAIL_TRAIT: TraitId = TraitId(2);
 
 /// エントリモジュール ID（常に `ModuleId(0)`）。
 pub const ENTRY_MODULE: ModuleId = ModuleId(0);
@@ -72,6 +75,8 @@ pub struct HirProgram {
     pub entry: Option<HirFnId>,
     /// エントリおよびモジュール内の `test` ケース一覧 `(表示ラベル, 定義モジュール, HirFnId)`。
     pub tests: Vec<(String, ModuleId, HirFnId)>,
+    /// 各モジュールで可視な関数（UFCS 自由関数解決用）: `(ModuleId, 関数名) -> Vec<HirFnId>`。
+    pub visible_fns: Vec<(ModuleId, String, Vec<HirFnId>)>,
     /// 組み込み標準ライブラリの `Option<T>` と `Result<T, E>` の EnumId。
     pub option_enum: HirEnumId,
     pub result_enum: HirEnumId,
@@ -158,6 +163,7 @@ pub struct HirTrait {
     pub id: TraitId,
     pub module: ModuleId,
     pub is_pub: bool,
+    pub is_capability: bool,
     pub name: String,
     pub type_params: Vec<HirTypeParam>,
     pub super_traits: Vec<HirTraitBound>,
@@ -400,9 +406,26 @@ pub enum BuiltinCall {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct HirWithOpArm {
+    pub op_name: String,
+    pub params: Vec<HirLambdaParam>,
+    pub body: HirBlock,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct HirWithProvision {
     pub trait_id: TraitId,
-    pub handler: HirExpr,
+    pub type_args: Vec<HirType>,
+    pub arms: Vec<HirWithOpArm>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirPropagateMap {
+    /// `None`: `{ -> mapped }`（`Option` 用）、`Some((id, name))`: `{ e -> mapped }`。
+    pub binder: Option<(HirLocalId, String)>,
+    pub body: HirBlock,
     pub span: Span,
 }
 
@@ -438,8 +461,13 @@ pub enum HirExprKind {
         lhs: Box<HirExpr>,
         rhs: Box<HirExpr>,
     },
-    /// `expr?`
-    Try(Box<HirExpr>),
+    /// `expr?` または `expr ? { e -> mapped }` / `expr ? { -> mapped }`
+    Propagate {
+        expr: Box<HirExpr>,
+        err_map: Option<HirPropagateMap>,
+    },
+    /// `try { body }`
+    TryBlock(HirBlock),
     Array(Vec<HirExpr>),
     Index {
         base: Box<HirExpr>,
@@ -450,6 +478,7 @@ pub enum HirExprKind {
         field: String,
     },
     MethodCall {
+        from_mod: ModuleId,
         receiver: Box<HirExpr>,
         method: String,
         args: Vec<HirExpr>,

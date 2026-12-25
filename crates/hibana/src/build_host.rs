@@ -177,10 +177,15 @@ pub fn default_host_externs_with_args(
         let [HostValue::Str(rel_path), HostValue::Vec(raw_bytes)] = args else {
             return Err("Fs::write_bytes には (String, Vec<int>) が必要です".into());
         };
-        let bytes = host_vec_to_bytes(raw_bytes)?;
+        let bytes = match host_vec_to_bytes(raw_bytes) {
+            Ok(b) => b,
+            Err(msg) => return Ok(host_result_err(msg)),
+        };
         let out_path = resolve_rel(root_fs_bytes.as_deref(), rel_path);
-        write_artifact_file(&out_path, &bytes, false)?;
-        Ok(HostValue::Unit)
+        match write_artifact_file(&out_path, &bytes, false) {
+            Ok(()) => Ok(host_result_ok(HostValue::Unit)),
+            Err(msg) => Ok(host_result_err(msg)),
+        }
     });
 
     let root_fs_read = root.clone();
@@ -190,15 +195,19 @@ pub fn default_host_externs_with_args(
         };
         if rel_path == "-" {
             let mut buf = String::new();
-            io::stdin()
-                .read_to_string(&mut buf)
-                .map_err(|e| format!("標準入力を読めません: {e}"))?;
-            return Ok(HostValue::Str(buf));
+            return match io::stdin().read_to_string(&mut buf) {
+                Ok(_) => Ok(host_result_ok(HostValue::Str(buf))),
+                Err(e) => Ok(host_result_err(format!("標準入力を読めません: {e}"))),
+            };
         }
         let in_path = resolve_rel(root_fs_read.as_deref(), rel_path);
-        let text = fs::read_to_string(&in_path)
-            .map_err(|e| format!("ファイルを読めません ({}): {e}", in_path.display()))?;
-        Ok(HostValue::Str(text))
+        match fs::read_to_string(&in_path) {
+            Ok(text) => Ok(host_result_ok(HostValue::Str(text))),
+            Err(e) => Ok(host_result_err(format!(
+                "ファイルを読めません ({}): {e}",
+                in_path.display()
+            ))),
+        }
     });
 
     let root_fs_write = root;
@@ -207,11 +216,27 @@ pub fn default_host_externs_with_args(
             return Err("Fs::write_text には (String, String) が必要です".into());
         };
         let out_path = resolve_rel(root_fs_write.as_deref(), rel_path);
-        write_artifact_file(&out_path, text.as_bytes(), false)?;
-        Ok(HostValue::Unit)
+        match write_artifact_file(&out_path, text.as_bytes(), false) {
+            Ok(()) => Ok(host_result_ok(HostValue::Unit)),
+            Err(msg) => Ok(host_result_err(msg)),
+        }
     });
 
     host
+}
+
+fn host_result_ok(val: HostValue) -> HostValue {
+    HostValue::Enum {
+        variant_index: 0,
+        fields: vec![val],
+    }
+}
+
+fn host_result_err(msg: String) -> HostValue {
+    HostValue::Enum {
+        variant_index: 1,
+        fields: vec![HostValue::Str(msg)],
+    }
 }
 
 fn resolve_rel(base_dir: Option<&Path>, path_str: &str) -> PathBuf {

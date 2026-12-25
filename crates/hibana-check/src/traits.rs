@@ -83,6 +83,35 @@ impl<'a> GlobalCtx<'a> {
         Ok(false)
     }
 
+    /// `receiver_ty.method_name` が型所有の関連関数 `Owner::method_name` に一致すればその `HirFnId` を返す。
+    pub fn find_assoc_fn_id(
+        &self,
+        receiver_ty: &Ty,
+        method_name: &str,
+    ) -> Option<hibana_hir::HirFnId> {
+        for f in &self.hir.functions {
+            let Some(owner) = &f.owner else { continue };
+            if f.name != method_name {
+                continue;
+            }
+            let matches_owner = match (owner, receiver_ty.unrefine()) {
+                (AssocOwner::Int, Ty::Int)
+                | (AssocOwner::Float, Ty::Float)
+                | (AssocOwner::Bool, Ty::Bool)
+                | (AssocOwner::Str, Ty::Str)
+                | (AssocOwner::Vec, Ty::Vec(_))
+                | (AssocOwner::Ref, Ty::Ref(_)) => true,
+                (AssocOwner::Struct(s1), Ty::Struct(s2, _)) => s1 == s2,
+                (AssocOwner::Enum(e1), Ty::Enum(e2, _)) => e1 == e2,
+                _ => false,
+            };
+            if matches_owner {
+                return Some(f.id);
+            }
+        }
+        None
+    }
+
     /// `receiver_ty.method_name(...)` に対応する関連関数またはトレイト実装（既定実装を含む）を検索・単相化する。
     pub fn resolve_method_call(
         &mut self,

@@ -15,6 +15,10 @@ pub enum HostValue {
     Str(String),
     Vec(Vec<HostValue>),
     Struct(Vec<(String, HostValue)>),
+    Enum {
+        variant_index: usize,
+        fields: Vec<HostValue>,
+    },
 }
 
 type HostFn = Box<dyn Fn(&[HostValue]) -> Result<HostValue, String>>;
@@ -170,6 +174,34 @@ pub(crate) fn host_to_value(
             }
             Ok(Value::Struct {
                 struct_id: *sid,
+                fields: vals.into(),
+            })
+        }
+        (
+            HostValue::Enum {
+                variant_index,
+                fields,
+            },
+            PhysicalRep::Enum(eid),
+        ) => {
+            let def = program
+                .enum_def(*eid)
+                .ok_or_else(|| Error::new("未定義の列挙型 ID").at(span))?;
+            let Some(vdef) = def.variants.get(variant_index) else {
+                return Err(Error::new("外部関数の戻り値バリアント番号が範囲外です").at(span));
+            };
+            if fields.len() != vdef.fields.len() {
+                return Err(
+                    Error::new("外部関数の戻り値バリアントのフィールド数が一致しません").at(span),
+                );
+            }
+            let mut vals = Vec::with_capacity(fields.len());
+            for (fv, frep) in fields.into_iter().zip(&vdef.fields) {
+                vals.push(host_to_value(program, fv, frep, span)?);
+            }
+            Ok(Value::Enum {
+                enum_id: *eid,
+                variant_index,
                 fields: vals.into(),
             })
         }

@@ -11,7 +11,6 @@ impl LowerCtx {
         for r in reqs {
             if r.module.is_none()
                 && r.type_args.is_empty()
-                && r.alias.is_none()
                 && let Some(&ep_id) = self.effect_params_scope.get(&r.trait_name)
             {
                 out.push(HirWithReq {
@@ -23,9 +22,18 @@ impl LowerCtx {
             }
             let (trait_id, arity) =
                 self.lookup_trait_def_ctx(r.ctx, r.module.as_deref(), &r.trait_name, r.span)?;
+            if !self.trait_is_cap.get(&trait_id).copied().unwrap_or(false) {
+                return self.err(
+                    format!(
+                        "{} は trait です。with 節には capability のみ指定できます（型制約には '<T: {}>' を使ってください）",
+                        r.trait_name, r.trait_name
+                    ),
+                    r.span,
+                );
+            }
             if r.type_args.len() != arity {
                 return self.err(
-                    format!("要求トレイト {} の型引数数が一致しません", r.trait_name),
+                    format!("ケイパビリティ {} の型引数数が一致しません", r.trait_name),
                     r.span,
                 );
             }
@@ -38,7 +46,7 @@ impl LowerCtx {
                     trait_id,
                     type_args,
                 },
-                alias: r.alias.as_ref().map(|(a, _)| a.clone()),
+                alias: None,
                 span: r.span,
             });
         }

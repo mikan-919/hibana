@@ -5,52 +5,26 @@ use std -> { Pair }
 
 pub type Byte = int[x -> 0 <= x && x <= 255]
 
-pub trait Build {
-    fn compile(self, path: String, target: String) -> Vec<Byte> with {}
-    fn compile_wasm(self, path: String, exports: Vec<String>) -> Pair<Vec<Byte>, String> with {}
-    fn write_executable(self, path: String, bytes: Vec<int>) with {}
-}
-
-pub fn compile(path: String, target: String) -> Vec<Byte> with Build(b) {
-    b.compile(path, target)
-}
-
-pub fn compile_wasm(path: String, exports: Vec<String>) -> Pair<Vec<Byte>, String> with Build(b) {
-    b.compile_wasm(path, exports)
-}
-
-pub fn write_executable(path: String, bytes: Vec<int>) with Build(b) {
-    b.write_executable(path, bytes)
+pub capability Build {
+    fn compile(path: String, target: String) -> Vec<Byte> with {}
+    fn compile_wasm(path: String, exports: Vec<String>) -> Pair<Vec<Byte>, String> with {}
+    fn write_executable(path: String, bytes: Vec<int>) with {}
 }
 "#;
 
 pub const STD_FS_SOURCE: &str = r#"
-pub trait Fs {
-    fn write_bytes(self, path: String, bytes: Vec<int>) with {}
-    fn read_text(self, path: String) -> String with {}
-    fn write_text(self, path: String, text: String) with {}
-}
+use std -> { Result }
 
-pub fn write_bytes(path: String, bytes: Vec<int>) with Fs(fs) {
-    fs.write_bytes(path, bytes)
-}
-
-pub fn read_text(path: String) -> String with Fs(fs) {
-    fs.read_text(path)
-}
-
-pub fn write_text(path: String, text: String) with Fs(fs) {
-    fs.write_text(path, text)
+pub capability Fs {
+    fn write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String> with {}
+    fn read_text(path: String) -> Result<String, String> with {}
+    fn write_text(path: String, text: String) -> Result<unit, String> with {}
 }
 "#;
 
 pub const STD_ENV_SOURCE: &str = r#"
-pub trait Env {
-    fn args(self) -> Vec<String> with {}
-}
-
-pub fn args() -> Vec<String> with Env(e) {
-    e.args()
+pub capability Env {
+    fn args() -> Vec<String> with {}
 }
 "#;
 
@@ -219,14 +193,9 @@ impl<A: Eq> Eq for Ref<A> {
     }
 }
 
-pub trait Fail<E> {
-    fn fail(self, e: E) -> never with {}
-}
-
-pub fn try<A, E, R: Effect>(f: () -> A with Fail<E>, R) -> Result<A, E> with R {
-    with Fail(fn(e) { exit Err(e) }) {
-        Ok(f())
-    }
+pub fn Ref::update<A, R: Capability>(cell: Ref<A>, f: (A) -> A with R) with R {
+    let next = f(__ref_get(cell))
+    __ref_set(cell, next)
 }
 
 pub fn parse_int(s: String) -> Result<int, String> with {} {
@@ -237,6 +206,13 @@ pub fn Option::unwrap<A>(o: Option<A>) -> A with {} {
     match o {
         Some(x) -> x,
         None -> panic('None を unwrap した'),
+    }
+}
+
+pub fn Result::unwrap<A, E: Display>(r: Result<A, E>) -> A with {} {
+    match r {
+        Ok(x) -> x,
+        Err(e) -> panic('Err を unwrap した: ' + e.to_string()),
     }
 }
 
@@ -276,7 +252,7 @@ pub fn assert_eq<A: Eq + Display>(got: A, want: A) with {} {
     }
 }
 
-pub fn map<A, B, R: Effect>(xs: Vec<A>, f: (A) -> B with R) -> Vec<B> with R {
+pub fn map<A, B, R: Capability>(xs: Vec<A>, f: (A) -> B with R) -> Vec<B> with R {
     let mut out: Vec<B> = []
     for x in xs {
         out = push(out, f(x))
@@ -284,7 +260,7 @@ pub fn map<A, B, R: Effect>(xs: Vec<A>, f: (A) -> B with R) -> Vec<B> with R {
     out
 }
 
-pub fn filter<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> Vec<A> with R {
+pub fn filter<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> Vec<A> with R {
     let mut out: Vec<A> = []
     for x in xs {
         if f(x) {
@@ -294,7 +270,7 @@ pub fn filter<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> Vec<A> with R 
     out
 }
 
-pub fn fold<A, B, R: Effect>(xs: Vec<A>, init: B, f: (B, A) -> B with R) -> B with R {
+pub fn fold<A, B, R: Capability>(xs: Vec<A>, init: B, f: (B, A) -> B with R) -> B with R {
     let mut acc = init
     for x in xs {
         acc = f(acc, x)
@@ -302,7 +278,7 @@ pub fn fold<A, B, R: Effect>(xs: Vec<A>, init: B, f: (B, A) -> B with R) -> B wi
     acc
 }
 
-pub fn find<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> Option<A> with R {
+pub fn find<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> Option<A> with R {
     for x in xs {
         if f(x) {
             return Some(x)
@@ -311,7 +287,7 @@ pub fn find<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> Option<A> with R
     None
 }
 
-pub fn some<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> bool with R {
+pub fn some<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> bool with R {
     for x in xs {
         if f(x) {
             return true
@@ -320,7 +296,7 @@ pub fn some<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> bool with R {
     false
 }
 
-pub fn every<A, R: Effect>(xs: Vec<A>, f: (A) -> bool with R) -> bool with R {
+pub fn every<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> bool with R {
     for x in xs {
         if !f(x) {
             return false
@@ -367,6 +343,22 @@ pub fn reverse<A>(xs: Vec<A>) -> Vec<A> with {} {
     out
 }
 
+pub fn get<A>(xs: Vec<A>, idx: int) -> Option<A> with {} {
+    if 0 <= idx && idx < len(xs) {
+        Some(xs[idx])
+    } else {
+        None
+    }
+}
+
+pub fn first<A>(xs: Vec<A>) -> Option<A> with {} {
+    if len(xs) > 0 {
+        Some(xs[0])
+    } else {
+        None
+    }
+}
+
 pub fn last<A>(xs: Vec<A>) -> Option<A> with {} {
     let n = len(xs)
     if n > 0 {
@@ -376,8 +368,37 @@ pub fn last<A>(xs: Vec<A>) -> Option<A> with {} {
     }
 }
 
-pub fn join<A, B, R: Effect>(left: () -> A with R, right: () -> B with R) -> Pair<A, B> with R {
-    __parallel_join(left, right, fn(a: A, b: B) -> Pair<A, B> {
+pub fn trim(s: String) -> String with {} {
+    let cs = chars(s)
+    let n = len(cs)
+    let mut lo: int[k -> k >= 0] = 0
+    while lo < n {
+        let cp = code(cs[lo])
+        if cp == 32 || cp == 9 || cp == 10 || cp == 13 || cp == 12288 {
+            lo = lo + 1
+        } else {
+            break
+        }
+    }
+    let mut hi: int[k -> k >= 0] = n
+    while hi > lo {
+        let prev: int[k -> k >= 0] = hi - 1
+        if prev < n {
+            let cp = code(cs[prev])
+            if cp == 32 || cp == 9 || cp == 10 || cp == 13 || cp == 12288 {
+                hi = prev
+            } else {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    slice(s, lo, hi)
+}
+
+pub fn join<A, B, R: Capability>(left: () -> A with R, right: () -> B with R) -> Pair<A, B> with R {
+    __parallel_join(left, right, { a: A, b: B ->
         Pair { first: a, second: b }
     })
 }

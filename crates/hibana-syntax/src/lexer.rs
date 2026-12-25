@@ -56,9 +56,35 @@ pub struct Token {
 }
 
 const KEYWORDS: &[&str] = &[
-    "fn", "pub", "let", "mut", "if", "else", "while", "for", "in", "break", "continue", "return",
-    "exit", "match", "type", "struct", "enum", "trait", "impl", "use", "with", "extern", "syntax",
-    "macro", "quote", "true", "false",
+    "fn",
+    "pub",
+    "let",
+    "mut",
+    "if",
+    "else",
+    "while",
+    "for",
+    "in",
+    "break",
+    "continue",
+    "return",
+    "exit",
+    "match",
+    "type",
+    "struct",
+    "enum",
+    "trait",
+    "capability",
+    "impl",
+    "use",
+    "with",
+    "try",
+    "extern",
+    "syntax",
+    "macro",
+    "quote",
+    "true",
+    "false",
 ];
 
 const PUNCTS: &[&str] = &[
@@ -412,8 +438,10 @@ fn lex_stream(lx: &mut Lexer<'_>, nested: bool) -> R<Vec<Token>> {
             } else {
                 Tok::Ident(word.to_string())
             }
-        } else if c == '\'' || c == '"' {
+        } else if c == '\'' {
             lx.lex_string_or_apostrophe(c)?
+        } else if c == '"' {
+            return lx.err("文字列リテラルには '...' を使ってください（\"...\" は廃止されました）");
         } else if c == '`' {
             lx.lex_template()?
         } else if let Some(&p) = PUNCTS.iter().find(|&&p| lx.rest().starts_with(p)) {

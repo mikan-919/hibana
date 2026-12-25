@@ -161,13 +161,18 @@ impl<'a> Parser<'a> {
 }
 
 fn interp_end(s: &str) -> Option<usize> {
-    let (mut depth, mut quote) = (0usize, None);
+    let (mut depth, mut quote, mut escaped) = (0usize, None, false);
     for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match quote {
+            Some(_) if c == '\\' => escaped = true,
             Some(q) if c == q => quote = None,
             Some(_) => {}
             None => match c {
-                '\'' | '"' | '`' => quote = Some(c),
+                '\'' | '`' => quote = Some(c),
                 '{' => depth += 1,
                 '}' if depth == 0 => return Some(i),
                 '}' => depth -= 1,
@@ -214,9 +219,12 @@ fn expr_has_ret(e: &Expr) -> bool {
         }),
         ExprKind::PathCall { args, .. } | ExprKind::Array(args) => args.iter().any(expr_has_ret),
         ExprKind::Unary { expr, .. }
-        | ExprKind::Try(expr)
         | ExprKind::Field { base: expr, .. }
         | ExprKind::Exit(expr) => expr_has_ret(expr),
+        ExprKind::Propagate { expr, err_map } => {
+            expr_has_ret(expr) || err_map.as_ref().is_some_and(|m| block_has_ret(&m.body))
+        }
+        ExprKind::TryBlock(body) => block_has_ret(body),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Index {
             base: lhs,
@@ -230,7 +238,10 @@ fn expr_has_ret(e: &Expr) -> bool {
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, v)| expr_has_ret(v)),
         ExprKind::Lambda { body, .. } | ExprKind::Block(body) => block_has_ret(body),
         ExprKind::With { provisions, body } => {
-            provisions.iter().any(|p| expr_has_ret(&p.handler)) || block_has_ret(body)
+            provisions
+                .iter()
+                .any(|p| p.arms.iter().any(|a| block_has_ret(&a.body)))
+                || block_has_ret(body)
         }
         ExprKind::If {
             cond,

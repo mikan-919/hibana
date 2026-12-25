@@ -1,30 +1,55 @@
-//! 宣言降下・公開シグネチャの非公開型リーク検査・`test` ブロック展開。
+//! 宣言降下（`type`, `struct`, `enum`, `trait`, `capability`, `impl`, `fn`, `extern`）。
 
-use super::{LowerCtx, TypeDefRef, check_alias_cycles, split_req_maps};
+use super::{LowerCtx, TypeDefRef, check_alias_cycles};
 use crate::loader::LoadedModule;
 use crate::{
-    AssocOwner, BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BuiltinCall, ENTRY_MODULE, HirBlock,
-    HirEffectItem, HirEffectParam, HirEnum, HirExpr, HirExprKind, HirExternFn, HirExternFnId,
-    HirFn, HirFnId, HirImpl, HirImplMethod, HirModuleInfo, HirParam, HirProgram, HirStruct,
-    HirTrait, HirTraitBound, HirTraitMethod, HirType, HirTypeAlias, HirTypeKind, HirTypeParam,
-    HirVariant, HirWithReq, ModuleId,
+    AssocOwner, BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BinaryOp,
+    BuiltinCall, ENTRY_MODULE, HirBlock, HirEffectParam, HirEnum, HirExpr, HirExprKind,
+    HirExternFn, HirExternFnId, HirFn, HirImpl, HirImplMethod, HirModuleInfo, HirParam, HirProgram,
+    HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType, HirTypeAlias, HirTypeKind,
+    HirTypeParam, HirVariant,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
-use hibana_syntax::{
-    Block, GenericKind, GenericParam, ImplDecl, Item, Stmt, TestBody, TestDecl, TestSuiteEntry,
-    TraitBound,
-};
+use hibana_syntax::{GenericKind, GenericParam, ImplDecl, Item, TraitBound};
 use std::collections::HashSet;
 
 impl LowerCtx {
     pub(crate) fn lower_all_modules(&mut self, modules: &[LoadedModule]) -> R<HirProgram> {
         let default_span = Span::default();
+        let fail_tp = self.fresh_type_param();
+        let sleep_b = self.fresh_local();
+        let sleep_ms_ty = HirType {
+            kind: HirTypeKind::Refine {
+                base: Box::new(HirType {
+                    kind: HirTypeKind::Int,
+                    span: default_span,
+                }),
+                binder: sleep_b,
+                binder_name: "x".into(),
+                pred: Box::new(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinaryOp::Ge,
+                        lhs: Box::new(HirExpr {
+                            kind: HirExprKind::Local(sleep_b),
+                            span: default_span,
+                        }),
+                        rhs: Box::new(HirExpr {
+                            kind: HirExprKind::Int(0),
+                            span: default_span,
+                        }),
+                    },
+                    span: default_span,
+                }),
+            },
+            span: default_span,
+        };
         let mut traits = vec![
             HirTrait {
                 id: BUILTIN_CONSOLE_TRAIT,
                 module: ENTRY_MODULE,
                 is_pub: true,
+                is_capability: true,
                 name: "Console".into(),
                 type_params: Vec::new(),
                 super_traits: Vec::new(),
@@ -53,10 +78,70 @@ impl LowerCtx {
                 id: BUILTIN_ASYNC_TRAIT,
                 module: ENTRY_MODULE,
                 is_pub: true,
+                is_capability: true,
                 name: "Async".into(),
                 type_params: Vec::new(),
                 super_traits: Vec::new(),
-                methods: Vec::new(),
+                methods: vec![
+                    HirTraitMethod {
+                        name: "sleep_ms".into(),
+                        self_local: None,
+                        params: vec![(self.fresh_local(), "ms".into(), sleep_ms_ty)],
+                        ret: HirType {
+                            kind: HirTypeKind::Unit,
+                            span: default_span,
+                        },
+                        effects: Some(Vec::new()),
+                        default_body: None,
+                        span: default_span,
+                    },
+                    HirTraitMethod {
+                        name: "yield_now".into(),
+                        self_local: None,
+                        params: Vec::new(),
+                        ret: HirType {
+                            kind: HirTypeKind::Unit,
+                            span: default_span,
+                        },
+                        effects: Some(Vec::new()),
+                        default_body: None,
+                        span: default_span,
+                    },
+                ],
+                span: default_span,
+            },
+            HirTrait {
+                id: BUILTIN_FAIL_TRAIT,
+                module: ENTRY_MODULE,
+                is_pub: true,
+                is_capability: true,
+                name: "Fail".into(),
+                type_params: vec![HirTypeParam {
+                    id: fail_tp,
+                    name: "E".into(),
+                    bounds: Vec::new(),
+                    span: default_span,
+                }],
+                super_traits: Vec::new(),
+                methods: vec![HirTraitMethod {
+                    name: "fail".into(),
+                    self_local: None,
+                    params: vec![(
+                        self.fresh_local(),
+                        "err".into(),
+                        HirType {
+                            kind: HirTypeKind::Param(fail_tp),
+                            span: default_span,
+                        },
+                    )],
+                    ret: HirType {
+                        kind: HirTypeKind::Never,
+                        span: default_span,
+                    },
+                    effects: Some(Vec::new()),
+                    default_body: None,
+                    span: default_span,
+                }],
                 span: default_span,
             },
         ];
@@ -88,7 +173,7 @@ impl LowerCtx {
                         };
                         let (tparams, eparams) = self.enter_generics(&d.generics)?;
                         if !eparams.is_empty() {
-                            return self.err("型別名に Effect 引数は指定できません", d.span);
+                            return self.err("型別名に Capability 引数は指定できません", d.span);
                         }
                         let ty = self.lower_type(&d.ty)?;
                         self.clear_generics();
@@ -119,7 +204,7 @@ impl LowerCtx {
                         };
                         let (tparams, eparams) = self.enter_generics(&d.generics)?;
                         if !eparams.is_empty() {
-                            return self.err("構造体に Effect 引数は指定できません", d.span);
+                            return self.err("構造体に Capability 引数は指定できません", d.span);
                         }
                         let mut fields = Vec::with_capacity(d.fields.len());
                         let mut seen = HashSet::new();
@@ -158,7 +243,7 @@ impl LowerCtx {
                         };
                         let (tparams, eparams) = self.enter_generics(&d.generics)?;
                         if !eparams.is_empty() {
-                            return self.err("列挙型に Effect 引数は指定できません", d.span);
+                            return self.err("列挙型に Capability 引数は指定できません", d.span);
                         }
                         let mut variants = Vec::with_capacity(d.variants.len());
                         let mut seen_v = HashSet::new();
@@ -205,7 +290,7 @@ impl LowerCtx {
                         let (id, _, _) = self.exports[&m.id].traits[&d.name];
                         let (tparams, eparams) = self.enter_generics(&d.generics)?;
                         if !eparams.is_empty() {
-                            return self.err("トレイトに Effect 引数は指定できません", d.span);
+                            return self.err("トレイトに Capability 引数は指定できません", d.span);
                         }
                         self.in_self_ty_context = true;
                         let mut super_traits = Vec::with_capacity(d.super_traits.len());
@@ -264,9 +349,80 @@ impl LowerCtx {
                             id,
                             module: m.id,
                             is_pub: d.is_pub,
+                            is_capability: false,
                             name: d.name.clone(),
                             type_params: tparams,
                             super_traits,
+                            methods,
+                            span: d.span,
+                        });
+                    }
+                    Item::Capability(d) => {
+                        let (id, _, _) = self.exports[&m.id].traits[&d.name];
+                        let (tparams, eparams) = self.enter_generics(&d.generics)?;
+                        if !eparams.is_empty() {
+                            return self
+                                .err("ケイパビリティに Capability 引数は指定できません", d.span);
+                        }
+                        let mut methods = Vec::with_capacity(d.ops.len());
+                        let mut seen_ops = HashSet::new();
+                        for op in &d.ops {
+                            if !seen_ops.insert(op.name.clone()) {
+                                return self.err(
+                                    format!(
+                                        "ケイパビリティ {} の操作 {} が重複しています",
+                                        d.name, op.name
+                                    ),
+                                    op.span,
+                                );
+                            }
+                            self.push_scope();
+                            let mut params = Vec::with_capacity(op.params.len());
+                            for (pname, pty) in &op.params {
+                                let hty = self.lower_type(pty)?;
+                                let pid =
+                                    self.bind_local(pname.clone(), SyntaxContext::default(), false);
+                                params.push((pid, pname.clone(), hty));
+                            }
+                            let ret = match &op.ret {
+                                Some(r) => self.lower_type(r)?,
+                                None => HirType {
+                                    kind: HirTypeKind::Unit,
+                                    span: op.span,
+                                },
+                            };
+                            let effects = match &op.effects {
+                                Some(es) => Some(self.lower_with_reqs(es)?),
+                                None => None,
+                            };
+                            if d.is_pub {
+                                let mut sig_tys: Vec<HirType> =
+                                    params.iter().map(|(_, _, t)| t.clone()).collect();
+                                sig_tys.push(ret.clone());
+                                self.reject_private_types_in_pub(
+                                    m.id, &d.name, &sig_tys, &effects, op.span,
+                                )?;
+                            }
+                            self.pop_scope();
+                            methods.push(HirTraitMethod {
+                                name: op.name.clone(),
+                                self_local: None,
+                                params,
+                                ret,
+                                effects,
+                                default_body: None,
+                                span: op.span,
+                            });
+                        }
+                        self.clear_generics();
+                        traits.push(HirTrait {
+                            id,
+                            module: m.id,
+                            is_pub: d.is_pub,
+                            is_capability: true,
+                            name: d.name.clone(),
+                            type_params: tparams,
+                            super_traits: Vec::new(),
                             methods,
                             span: d.span,
                         });
@@ -320,13 +476,7 @@ impl LowerCtx {
                                 m.id, &decl_name, &sig_tys, &effects, d.span,
                             )?;
                         }
-                        let (named_map, unnamed_vec) =
-                            split_req_maps(&effects, d.effects.as_deref());
-                        self.named_reqs.push(named_map);
-                        self.unnamed_reqs.push(unnamed_vec);
                         let body = self.lower_block(&d.body)?;
-                        self.unnamed_reqs.pop();
-                        self.named_reqs.pop();
                         self.pop_scope();
                         self.clear_generics();
 
@@ -372,7 +522,6 @@ impl LowerCtx {
                                     span: ef.span,
                                 },
                             };
-                            // extern 宣言は本体を持たないため、`with` 省略時は同期（`with {}`）とみなす
                             let lowered_effs = match &ef.effects {
                                 Some(es) => self.lower_with_reqs(es)?,
                                 None => Vec::new(),
@@ -436,6 +585,25 @@ impl LowerCtx {
             .get("main")
             .map(|(fid, _)| *fid);
 
+        let mut visible_fns = Vec::new();
+        for m in modules {
+            let mut by_name: std::collections::HashMap<String, Vec<crate::HirFnId>> =
+                std::collections::HashMap::new();
+            for (fname, &(fid, _)) in &self.exports[&m.id].fns {
+                by_name.entry(fname.clone()).or_default().push(fid);
+            }
+            if let Some(imp) = self.imports.get(&m.id) {
+                for (fname, cands) in &imp.imported_fns {
+                    if !by_name.contains_key(fname) {
+                        by_name.insert(fname.clone(), cands.iter().map(|&(_, fid)| fid).collect());
+                    }
+                }
+            }
+            for (fname, fids) in by_name {
+                visible_fns.push((m.id, fname, fids));
+            }
+        }
+
         Ok(HirProgram {
             sources: self.sources.clone(),
             modules: mod_infos,
@@ -448,6 +616,7 @@ impl LowerCtx {
             functions,
             entry,
             tests,
+            visible_fns,
             option_enum: self.option_enum.expect("std::Option present"),
             result_enum: self.result_enum.expect("std::Result present"),
             eq_trait: self.eq_trait,
@@ -457,172 +626,6 @@ impl LowerCtx {
             fs_trait: self.fs_trait,
             env_trait: self.env_trait,
         })
-    }
-
-    fn lower_test_decl(
-        &mut self,
-        td: &TestDecl,
-        mod_id: ModuleId,
-        functions: &mut Vec<HirFn>,
-        tests: &mut Vec<(String, ModuleId, HirFnId)>,
-    ) -> R<()> {
-        let mut flat_cases: Vec<(String, Block, Span)> = Vec::new();
-        match &td.body {
-            TestBody::Simple(block) => {
-                flat_cases.push((td.name.clone(), block.clone(), td.span));
-            }
-            TestBody::Suite { setup, entries } => {
-                collect_suite_cases(&td.name, setup, entries, &mut flat_cases);
-            }
-        }
-        for (idx, (label, block, case_span)) in flat_cases.into_iter().enumerate() {
-            let fid = self.fresh_fn_id();
-            let hbody = self.lower_block(&block)?;
-            functions.push(HirFn {
-                id: fid,
-                module: mod_id,
-                is_pub: false,
-                owner: None,
-                name: format!("$test_{}_{idx}", tests.len()),
-                type_params: Vec::new(),
-                effect_params: Vec::new(),
-                params: Vec::new(),
-                ret: HirType {
-                    kind: HirTypeKind::Unit,
-                    span: case_span,
-                },
-                effects: None,
-                body: hbody,
-                span: case_span,
-            });
-            tests.push((label, mod_id, fid));
-        }
-        Ok(())
-    }
-
-    fn reject_private_types_in_pub(
-        &self,
-        decl_mod: ModuleId,
-        decl_name: &str,
-        tys: &[HirType],
-        effects: &Option<Vec<HirWithReq>>,
-        span: Span,
-    ) -> R<()> {
-        let full_decl = match self.mod_prefixes.get(&decl_mod) {
-            Some(p) if !p.is_empty() => format!("{p}::{decl_name}"),
-            _ => decl_name.to_string(),
-        };
-        for ty in tys {
-            if let Some(priv_name) = self.find_private_in_type(ty) {
-                return self.err(
-                    format!("公開宣言 {full_decl} に非公開型 {priv_name} は使えません"),
-                    span,
-                );
-            }
-        }
-        if let Some(reqs) = effects {
-            for r in reqs {
-                if let HirEffectItem::Trait {
-                    trait_id,
-                    type_args,
-                } = &r.item
-                {
-                    if let Some(&(tmod, is_pub)) = self.trait_visibility.get(trait_id)
-                        && !is_pub
-                    {
-                        let tname = self.exports[&tmod]
-                            .traits
-                            .iter()
-                            .find_map(|(n, &(id, _, _))| (id == *trait_id).then(|| n.clone()))
-                            .unwrap_or_else(|| "?".into());
-                        return self.err(
-                            format!("公開宣言 {full_decl} に非公開型 {tname} は使えません"),
-                            r.span,
-                        );
-                    }
-                    for ta in type_args {
-                        if let Some(priv_name) = self.find_private_in_type(ta) {
-                            return self.err(
-                                format!("公開宣言 {full_decl} に非公開型 {priv_name} は使えません"),
-                                r.span,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn find_private_in_type(&self, ty: &HirType) -> Option<String> {
-        match &ty.kind {
-            HirTypeKind::Struct(sid, args) => {
-                if let Some(&(_, false)) = self.struct_visibility.get(sid) {
-                    return Some(self.struct_fields_meta[sid].0.clone());
-                }
-                args.iter().find_map(|a| self.find_private_in_type(a))
-            }
-            HirTypeKind::Enum(eid, args) => {
-                if let Some(&(_, false)) = self.enum_visibility.get(eid) {
-                    return Some(self.enum_variants_meta[eid].0.clone());
-                }
-                args.iter().find_map(|a| self.find_private_in_type(a))
-            }
-            HirTypeKind::Alias(aid, args) => {
-                if let Some(&(amod, false)) = self.alias_visibility.get(aid) {
-                    let aname = self.exports[&amod]
-                        .types
-                        .iter()
-                        .find_map(|(n, tref)| match tref {
-                            TypeDefRef::Alias(id, _, _) if *id == *aid => Some(n.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| "?".into());
-                    return Some(aname);
-                }
-                args.iter().find_map(|a| self.find_private_in_type(a))
-            }
-            HirTypeKind::Vec(inner)
-            | HirTypeKind::Ref(inner)
-            | HirTypeKind::Refine { base: inner, .. } => self.find_private_in_type(inner),
-            HirTypeKind::Fn {
-                params,
-                ret,
-                effects,
-            } => {
-                for p in params {
-                    if let Some(hit) = self.find_private_in_type(p) {
-                        return Some(hit);
-                    }
-                }
-                if let Some(hit) = self.find_private_in_type(ret) {
-                    return Some(hit);
-                }
-                for req in effects {
-                    if let HirEffectItem::Trait {
-                        trait_id,
-                        type_args,
-                    } = &req.item
-                    {
-                        if let Some(&(tmod, false)) = self.trait_visibility.get(trait_id) {
-                            let tname = self.exports[&tmod]
-                                .traits
-                                .iter()
-                                .find_map(|(n, &(id, _, _))| (id == *trait_id).then(|| n.clone()))
-                                .unwrap_or_else(|| "?".into());
-                            return Some(tname);
-                        }
-                        for ta in type_args {
-                            if let Some(hit) = self.find_private_in_type(ta) {
-                                return Some(hit);
-                            }
-                        }
-                    }
-                }
-                None
-            }
-            _ => None,
-        }
     }
 
     pub(crate) fn resolve_assoc_owner(&self, name: &str, span: Span) -> R<AssocOwner> {
@@ -671,7 +674,7 @@ impl LowerCtx {
                     self.type_params_scope.insert(g.name.clone(), id);
                     raw_tparams.push((id, g.name.clone(), bounds, g.span));
                 }
-                GenericKind::Effect => {
+                GenericKind::Capability => {
                     let id = self.fresh_effect_param();
                     self.effect_params_scope.insert(g.name.clone(), id);
                     eparams.push(HirEffectParam {
@@ -707,6 +710,15 @@ impl LowerCtx {
     pub(crate) fn lower_trait_bound(&mut self, b: &TraitBound) -> R<HirTraitBound> {
         let (trait_id, arity) =
             self.lookup_trait_def_ctx(b.ctx, b.module.as_deref(), &b.trait_name, b.span)?;
+        if self.trait_is_cap.get(&trait_id).copied().unwrap_or(false) {
+            return self.err(
+                format!(
+                    "{} は capability です。型パラメータのトレイト境界には指定できません（with 節に書いてください）",
+                    b.trait_name
+                ),
+                b.span,
+            );
+        }
         if b.type_args.len() != arity {
             return self.err(
                 format!(
@@ -731,7 +743,7 @@ impl LowerCtx {
     pub(crate) fn lower_impl(&mut self, d: &ImplDecl) -> R<HirImpl> {
         let (tparams, eparams) = self.enter_generics(&d.generics)?;
         if !eparams.is_empty() {
-            return self.err("impl に Effect 引数は指定できません", d.span);
+            return self.err("impl に Capability 引数は指定できません", d.span);
         }
         let (trait_id, arity) = self.lookup_trait_def_ctx(
             d.trait_ctx,
@@ -739,6 +751,15 @@ impl LowerCtx {
             &d.trait_name,
             d.span,
         )?;
+        if self.trait_is_cap.get(&trait_id).copied().unwrap_or(false) {
+            return self.err(
+                format!(
+                    "{} は capability のため impl できません（'with {} {{ ... }} in {{ ... }}' でハンドラを提供してください）",
+                    d.trait_name, d.trait_name
+                ),
+                d.span,
+            );
+        }
         if d.trait_args.len() != arity {
             return self.err(
                 format!("トレイト {} の型引数数が一致しません", d.trait_name),
@@ -776,12 +797,7 @@ impl LowerCtx {
                 Some(es) => Some(self.lower_with_reqs(es)?),
                 None => None,
             };
-            let (named_map, unnamed_vec) = split_req_maps(&effects, m.effects.as_deref());
-            self.named_reqs.push(named_map);
-            self.unnamed_reqs.push(unnamed_vec);
             let body = self.lower_block(&m.body)?;
-            self.unnamed_reqs.pop();
-            self.named_reqs.pop();
             self.pop_scope();
             methods.push(HirImplMethod {
                 name: m.name.clone(),
@@ -804,42 +820,5 @@ impl LowerCtx {
             methods,
             span: d.span,
         })
-    }
-}
-
-fn collect_suite_cases(
-    prefix: &str,
-    setup: &[Stmt],
-    entries: &[TestSuiteEntry],
-    out: &mut Vec<(String, Block, Span)>,
-) {
-    for entry in entries {
-        match entry {
-            TestSuiteEntry::It { name, body, span } => {
-                let label = format!("{prefix} / {name}");
-                let mut stmts = setup.to_vec();
-                stmts.extend(body.stmts.clone());
-                out.push((
-                    label,
-                    Block {
-                        stmts,
-                        tail: body.tail.clone(),
-                        span: body.span,
-                    },
-                    *span,
-                ));
-            }
-            TestSuiteEntry::Describe {
-                name,
-                setup: sub_setup,
-                entries: sub_entries,
-                ..
-            } => {
-                let label = format!("{prefix} / {name}");
-                let mut combined = setup.to_vec();
-                combined.extend(sub_setup.iter().cloned());
-                collect_suite_cases(&label, &combined, sub_entries, out);
-            }
-        }
     }
 }

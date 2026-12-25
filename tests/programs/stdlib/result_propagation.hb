@@ -11,7 +11,7 @@ fn twice(ok: bool) -> Result<int, String> {
 
 // Option の ? は、None なら None で戻る
 fn first_even(xs: Vec<int>) -> Option<int> {
-    let x = find(xs, fn(x) { x % 2 == 0 })?
+    let x = xs.find({ x -> x % 2 == 0 })?
     Some(x + 100)
 }
 

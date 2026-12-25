@@ -4,11 +4,14 @@ use crate::decl::{GlobalCtx, MonoJob};
 use crate::effects::collect_mutated_locals_block;
 use crate::smt::SymTerm;
 use crate::traits::check_overlapping_impls;
-use crate::ty::{EffectInst, SubstEnv, Ty, collect_type_facts};
+use crate::try_fail::{
+    auto_caught_fail_error_ty, wrap_auto_fail_handler, wrap_root_fail_panic_handler,
+};
+use crate::ty::{EffectInst, MonoTypeKey, SubstEnv, Ty, collect_type_facts};
 use hibana_core::{CmpOp, Expr, FnId, Function, HandlerId, LocalId, Param, PhysicalRep, Program};
 use hibana_hir::{
-    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, ENTRY_MODULE, HirEffectItem, HirFnId, HirLocalId,
-    HirProgram, HirType, HirWithReq, TraitId,
+    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, ENTRY_MODULE, HirEffectItem,
+    HirFnId, HirLocalId, HirProgram, HirType, HirWithReq, TraitId,
 };
 use hibana_span::{R, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -36,6 +39,8 @@ pub struct FnChecker<'g, 'a> {
     pub self_ty: Option<Ty>,
     pub locals: HashMap<HirLocalId, LocalEntry>,
     pub mutated_in_fn: HashSet<HirLocalId>,
+    /// 外側スコープの `let mut` 変数（クロージャ内からの再代入を禁止するため保持）。
+    pub outer_mutable_locals: HashSet<HirLocalId>,
     pub facts: Vec<SymTerm>,
     pub ret_ty: Ty,
     pub ret_rep: PhysicalRep,
@@ -43,6 +48,10 @@ pub struct FnChecker<'g, 'a> {
     pub named_aliases: HashMap<String, TraitId>,
     pub loop_depth: usize,
     pub exit_target: Option<(HandlerId, Option<Ty>, Vec<Ty>)>,
+    /// `try { ... }` や `main` / `test` で任意の `Fail<E>` を一時許容するか。
+    pub allow_any_fail: bool,
+    /// スコープ内で実際に送出された `Fail<E>` のエラー型一覧。
+    pub recorded_fails: Vec<Ty>,
 }
 
 /// 型検査・単相化時のルート環境オプション。
@@ -95,7 +104,6 @@ pub fn check_and_lower_with_options(
         process_mono_job(&mut cx, job, &opts)?;
     }
 
-    // エントリモジュール（`ENTRY_MODULE`）で定義された `test` ケース一覧を Core IR `Program.tests` に登録する
     let mut core_tests = Vec::new();
     for (label, mod_id, hir_fid) in &hir.tests {
         if *mod_id == ENTRY_MODULE {
@@ -149,10 +157,12 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                     let is_env_fs_cap = opts.allow_host_env_fs
                         && (cx.hir.fs_trait == Some(TraitId(eff.trait_id))
                             || cx.hir.env_trait == Some(TraitId(eff.trait_id)));
+                    let is_fail_cap = eff.trait_id == BUILTIN_FAIL_TRAIT.0;
                     if eff.trait_id != BUILTIN_CONSOLE_TRAIT.0
                         && eff.trait_id != BUILTIN_ASYNC_TRAIT.0
                         && !is_build_cap
                         && !is_env_fs_cap
+                        && !is_fail_cap
                     {
                         let tname = cx.trait_name(TraitId(eff.trait_id));
                         return cx.err(
@@ -176,8 +186,10 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                     }
                 }
             }
-            let allowed_effects = if is_entry_or_test && hfn.effects.is_none() {
-                let mut root_effs = effects;
+
+            let auto_catch_err_ty = auto_caught_fail_error_ty(&ret_ty, cx.hir);
+            let mut body_allowed = if is_entry_or_test && hfn.effects.is_none() {
+                let mut root_effs = effects.clone();
                 root_effs.insert(EffectInst {
                     trait_id: BUILTIN_CONSOLE_TRAIT.0,
                     type_args: Vec::new(),
@@ -210,23 +222,40 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 }
                 root_effs
             } else {
-                effects
+                effects.clone()
             };
-            let named_aliases = extract_named_aliases(&hfn.effects);
 
+            if let Some(ref err_ty) = auto_catch_err_ty {
+                let err_rep = cx.physical_rep_of_ty(err_ty, &[])?;
+                body_allowed.insert(EffectInst {
+                    trait_id: BUILTIN_FAIL_TRAIT.0,
+                    type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                });
+            }
+
+            let external_takes_ctx = if is_entry_or_test && hfn.effects.is_none() {
+                true
+            } else {
+                !effects.is_empty()
+            };
+
+            let named_aliases = extract_named_aliases(&hfn.effects);
             let mut fc = FnChecker {
                 g: cx,
                 subst,
                 self_ty: None,
                 locals: HashMap::new(),
                 mutated_in_fn: collect_mutated_locals_block(&hfn.body),
+                outer_mutable_locals: HashSet::new(),
                 facts: Vec::new(),
                 ret_ty: ret_ty.clone(),
                 ret_rep: ret_rep.clone(),
-                allowed_effects: allowed_effects.clone(),
+                allowed_effects: body_allowed,
                 named_aliases,
                 loop_depth: 0,
                 exit_target: None,
+                allow_any_fail: is_entry_or_test && auto_catch_err_ty.is_none(),
+                recorded_fails: Vec::new(),
             };
 
             let mut core_params = Vec::with_capacity(hfn.params.len());
@@ -262,14 +291,28 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 });
             }
 
-            let (body_blk, _, _) =
+            let (mut body_blk, _, _) =
                 fc.check_block(&hfn.body, Some((&ret_ty, &ret_rep)), hfn.span)?;
+            let recorded_fails = std::mem::take(&mut fc.recorded_fails);
+
+            if auto_catch_err_ty.is_some() {
+                body_blk = wrap_auto_fail_handler(cx, body_blk, &ret_ty, &ret_rep, hfn.span)?;
+            } else if is_entry_or_test && !recorded_fails.is_empty() {
+                body_blk = wrap_root_fail_panic_handler(
+                    cx,
+                    body_blk,
+                    &ret_rep,
+                    &recorded_fails,
+                    hfn.span,
+                )?;
+            }
+
             cx.core_functions.push(Function {
                 id: core_fn_id,
                 name: hfn.name.clone(),
                 params: core_params,
                 ret: ret_rep,
-                takes_ctx: !allowed_effects.is_empty(),
+                takes_ctx: external_takes_ctx,
                 body: body_blk,
                 span: hfn.span,
             });
@@ -293,11 +336,23 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 .iter()
                 .find(|m| m.name == method_name)
                 .expect("impl method exists");
-            let inferred_effs = if m.effects.is_some() {
+            let mut inferred_effs = if m.effects.is_some() {
                 effects
             } else {
                 cx.collect_effects_in_block(&m.body)
             };
+            let auto_catch = auto_caught_fail_error_ty(&ret_ty, cx.hir);
+            if m.effects.is_none() {
+                inferred_effs.retain(|e| e.trait_id != BUILTIN_FAIL_TRAIT.0);
+            }
+            let mut body_allowed = inferred_effs.clone();
+            if let Some(ref err_ty) = auto_catch {
+                let err_rep = cx.physical_rep_of_ty(err_ty, &[])?;
+                body_allowed.insert(EffectInst {
+                    trait_id: BUILTIN_FAIL_TRAIT.0,
+                    type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                });
+            }
             let named_aliases = extract_named_aliases(&m.effects);
 
             let mut fc = FnChecker {
@@ -306,13 +361,16 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 self_ty: Some(self_ty.clone()),
                 locals: HashMap::new(),
                 mutated_in_fn: collect_mutated_locals_block(&m.body),
+                outer_mutable_locals: HashSet::new(),
                 facts: Vec::new(),
                 ret_ty: ret_ty.clone(),
                 ret_rep: ret_rep.clone(),
-                allowed_effects: inferred_effs.clone(),
+                allowed_effects: body_allowed,
                 named_aliases,
                 loop_depth: 0,
                 exit_target: None,
+                allow_any_fail: false,
+                recorded_fails: Vec::new(),
             };
 
             let mut core_params = Vec::with_capacity(1 + m.params.len());
@@ -360,7 +418,11 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 });
             }
 
-            let (body_blk, _, _) = fc.check_block(&m.body, Some((&ret_ty, &ret_rep)), m.span)?;
+            let (mut body_blk, _, _) =
+                fc.check_block(&m.body, Some((&ret_ty, &ret_rep)), m.span)?;
+            if auto_catch.is_some() {
+                body_blk = wrap_auto_fail_handler(cx, body_blk, &ret_ty, &ret_rep, m.span)?;
+            }
             let tname = cx.trait_name(imp.trait_id);
             cx.core_functions.push(Function {
                 id: core_fn_id,
@@ -392,11 +454,23 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 .find(|m| m.name == method_name)
                 .expect("trait default method exists");
             let dbody = tm.default_body.as_ref().expect("default body present");
-            let inferred_effs = if tm.effects.is_some() {
+            let mut inferred_effs = if tm.effects.is_some() {
                 effects
             } else {
                 cx.collect_effects_in_block(dbody)
             };
+            let auto_catch = auto_caught_fail_error_ty(&ret_ty, cx.hir);
+            if tm.effects.is_none() {
+                inferred_effs.retain(|e| e.trait_id != BUILTIN_FAIL_TRAIT.0);
+            }
+            let mut body_allowed = inferred_effs.clone();
+            if let Some(ref err_ty) = auto_catch {
+                let err_rep = cx.physical_rep_of_ty(err_ty, &[])?;
+                body_allowed.insert(EffectInst {
+                    trait_id: BUILTIN_FAIL_TRAIT.0,
+                    type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                });
+            }
             let named_aliases = extract_named_aliases(&tm.effects);
 
             let mut fc = FnChecker {
@@ -405,13 +479,16 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 self_ty: Some(self_ty.clone()),
                 locals: HashMap::new(),
                 mutated_in_fn: collect_mutated_locals_block(dbody),
+                outer_mutable_locals: HashSet::new(),
                 facts: Vec::new(),
                 ret_ty: ret_ty.clone(),
                 ret_rep: ret_rep.clone(),
-                allowed_effects: inferred_effs.clone(),
+                allowed_effects: body_allowed,
                 named_aliases,
                 loop_depth: 0,
                 exit_target: None,
+                allow_any_fail: false,
+                recorded_fails: Vec::new(),
             };
 
             let mut core_params = Vec::with_capacity(1 + tm.params.len());
@@ -462,7 +539,10 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 });
             }
 
-            let (body_blk, _, _) = fc.check_block(dbody, Some((&ret_ty, &ret_rep)), tm.span)?;
+            let (mut body_blk, _, _) = fc.check_block(dbody, Some((&ret_ty, &ret_rep)), tm.span)?;
+            if auto_catch.is_some() {
+                body_blk = wrap_auto_fail_handler(cx, body_blk, &ret_ty, &ret_rep, tm.span)?;
+            }
             cx.core_functions.push(Function {
                 id: core_fn_id,
                 name: format!("{}::{method_name}", htr.name),
@@ -528,6 +608,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
             );
         }
+        if trait_id == BUILTIN_FAIL_TRAIT && self.allow_any_fail {
+            return Ok(());
+        }
         let has_trait = self
             .allowed_effects
             .iter()
@@ -539,6 +622,68 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 .err(format!("要求 {tname} が宣言または提供されていません"), span);
         }
         Ok(())
+    }
+
+    pub fn require_effect_inst(&mut self, eff: &EffectInst, span: Span) -> R<()> {
+        if eff.trait_id == BUILTIN_FAIL_TRAIT.0 {
+            if let Some(mk) = eff.type_args.first()
+                && let Some(err_ty) = crate::closure::recover_ty_from_mono_key(mk)
+            {
+                return self.require_fail_with_error_ty(&err_ty, span);
+            }
+            if self.allow_any_fail {
+                return Ok(());
+            }
+        }
+        self.require_effect(TraitId(eff.trait_id), None, span)
+    }
+
+    pub fn require_fail_with_error_ty(&mut self, err_ty: &Ty, span: Span) -> R<()> {
+        let base_err = err_ty.unrefine().clone();
+        if !self
+            .recorded_fails
+            .iter()
+            .any(|t| t.unrefine() == &base_err)
+        {
+            self.recorded_fails.push(base_err.clone());
+        }
+        if self.allow_any_fail {
+            return Ok(());
+        }
+        let err_rep = self.g.physical_rep_of_ty(&base_err, &self.facts)?;
+        let want_key = MonoTypeKey::from_ty_and_rep(&base_err, &err_rep);
+        let mut matched_any_fail = false;
+        for eff in &self.allowed_effects {
+            if eff.trait_id == BUILTIN_FAIL_TRAIT.0 {
+                matched_any_fail = true;
+                if eff.type_args.is_empty() || eff.type_args[0] == want_key {
+                    return Ok(());
+                }
+            }
+        }
+        if matched_any_fail {
+            let got_name = base_err.display_name(&self.g.struct_names, &self.g.enum_names);
+            return self.g.err(
+                format!(
+                    "型が一致しません: '?' のエラー型 {got_name} が関数の戻り値型または Fail<E> と一致しません（'? {{ e -> ... }}' で変換してください）"
+                ),
+                span,
+            );
+        }
+        let got_name = base_err.display_name(&self.g.struct_names, &self.g.enum_names);
+        if base_err == Ty::Unit {
+            self.g.err(
+                "Option に '?' を使うには、戻り値型を Option<...> にするか '? { -> err }' / 'try { ... }' を使ってください",
+                span,
+            )
+        } else {
+            self.g.err(
+                format!(
+                    "Result<..., {got_name}> に '?' を使うには、戻り値型を Result<..., {got_name}> にするか 'with Fail<{got_name}>' / 'try {{ ... }}' を使ってください"
+                ),
+                span,
+            )
+        }
     }
 
     pub fn bind_value_equality_fact(&mut self, ty: &Ty, var_sym: &SymTerm, val_sym: &SymTerm) {

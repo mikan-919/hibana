@@ -389,14 +389,14 @@ impl<'a> MacroChecker<'a> {
                 method,
                 args,
             } => {
-                let _ = self.check_expr(receiver)?;
                 if method == "to_string" && args.is_empty() {
+                    let _ = self.check_expr(receiver)?;
                     Ok(MacroTy::Str)
                 } else {
-                    Err(
-                        Error::new(format!("マクロ本体でメソッド {method} は使えません"))
-                            .at(e.span),
-                    )
+                    let mut all_args = Vec::with_capacity(1 + args.len());
+                    all_args.push((**receiver).clone());
+                    all_args.extend(args.iter().cloned());
+                    self.check_builtin_call(method, &all_args, e.span)
                 }
             }
             ExprKind::PathCall { path, args, .. } if path.len() == 1 => {

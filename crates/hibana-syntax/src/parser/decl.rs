@@ -2,10 +2,10 @@
 
 use super::{MacroEnv, Parser, split_opt_module};
 use crate::ast::{
-    Block, EnumDecl, EnumVariantDecl, ExternBlockDecl, ExternFnDecl, FnDecl, GenericKind,
-    GenericParam, ImplDecl, ImplMethodDecl, Item, MacroDecl, MacroTarget, Program, StructDecl,
-    SyntaxDecl, TestBody, TestDecl, TestSuiteEntry, TraitBound, TraitDecl, TraitMethodDecl,
-    TypeAliasDecl, TypeExpr, UseDecl, UseSelection, WithReq,
+    Block, CapabilityDecl, CapabilityOpDecl, EnumDecl, EnumVariantDecl, ExternBlockDecl,
+    ExternFnDecl, FnDecl, GenericKind, GenericParam, ImplDecl, ImplMethodDecl, Item, MacroDecl,
+    MacroTarget, Program, StructDecl, SyntaxDecl, TestBody, TestDecl, TestSuiteEntry, TraitBound,
+    TraitDecl, TraitMethodDecl, TypeAliasDecl, TypeExpr, UseDecl, UseSelection, WithReq,
 };
 use crate::lexer::{SyntaxContext, Tok};
 use hibana_span::{Error, R};
@@ -99,9 +99,12 @@ impl<'a> Parser<'a> {
                 if matches!(&self.cur().tok, Tok::Ident(s) if s == "Type") {
                     pend = self.bump().span;
                     GenericKind::Type { bounds: Vec::new() }
-                } else if matches!(&self.cur().tok, Tok::Ident(s) if s == "Effect") {
+                } else if matches!(&self.cur().tok, Tok::Ident(s) if s == "Capability") {
                     pend = self.bump().span;
-                    GenericKind::Effect
+                    GenericKind::Capability
+                } else if matches!(&self.cur().tok, Tok::Ident(s) if s == "Effect") {
+                    return self
+                        .err("v0.3 では '<R: Effect>' は '<R: Capability>' に変更されました");
                 } else {
                     let mut bounds = Vec::new();
                     loop {
@@ -312,6 +315,26 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 }))
             }
+            Tok::Kw("capability") => {
+                self.bump();
+                let (name, _) = self.expect_ident()?;
+                let generics = self.parse_generic_params()?;
+                self.expect_punct("{")?;
+                let mut ops = Vec::new();
+                self.skip_semi();
+                while !self.is_punct("}") && !self.at_eof() {
+                    ops.push(self.parse_capability_op()?);
+                    self.skip_semi();
+                }
+                let end = self.expect_punct("}")?;
+                Ok(Item::Capability(CapabilityDecl {
+                    is_pub,
+                    name,
+                    generics,
+                    ops,
+                    span: start.merge(end),
+                }))
+            }
             Tok::Kw("impl") => {
                 if is_pub {
                     return self.err("impl には pub を付けられません");
@@ -373,7 +396,7 @@ impl<'a> Parser<'a> {
                 }))
             }
             _ => self.err(
-                "宣言（use, fn, extern, struct, enum, type, trait, impl, syntax, macro, test）が必要です",
+                "宣言（use, fn, extern, struct, enum, type, trait, capability, impl, syntax, macro, test）が必要です",
             ),
         }
     }
@@ -591,6 +614,41 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_capability_op(&mut self) -> R<CapabilityOpDecl> {
+        let start = self.expect_kw("fn")?;
+        let (name, _) = self.expect_ident()?;
+        self.expect_punct("(")?;
+        if matches!(&self.cur().tok, Tok::Ident(s) if s == "self")
+            && matches!(self.peek_tok(1), Tok::Punct("," | ")"))
+        {
+            return self.err("capability の操作には self 引数を書きません（例: fn op(x: T) -> R）");
+        }
+        let params = self
+            .parse_typed_params_ctx(")")?
+            .into_iter()
+            .map(|(n, _, t)| (n, t))
+            .collect();
+        let end_paren = self.expect_punct(")")?;
+        let ret = if self.eat_punct("->") {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let effects = self.parse_optional_with_clause()?;
+        let end = effects
+            .as_ref()
+            .and_then(|es| es.last().map(|w| w.span))
+            .or_else(|| ret.as_ref().map(|t| t.span))
+            .unwrap_or(end_paren);
+        Ok(CapabilityOpDecl {
+            name,
+            params,
+            ret,
+            effects,
+            span: start.merge(end),
+        })
+    }
+
     fn parse_trait_method(&mut self) -> R<TraitMethodDecl> {
         let start = self.expect_kw("fn")?;
         let (name, _) = self.expect_ident()?;
@@ -701,18 +759,13 @@ impl<'a> Parser<'a> {
                 }
                 end = self.expect_punct(">")?;
             }
-            let alias = if !self.cur().nl_before && self.eat_punct("(") {
-                let (a, actx, _) = self.expect_ident_ctx()?;
-                end = self.expect_punct(")")?;
-                Some((a, actx))
-            } else {
-                None
-            };
+            if !self.cur().nl_before && self.is_punct("(") {
+                return self.err("v0.3 では 'with Cap(alias)' の別名構文は廃止されました（'with Cap' と書き Cap::op(...) で呼び出してください）");
+            }
             reqs.push(WithReq {
                 module,
                 trait_name,
                 type_args,
-                alias,
                 ctx,
                 span: start.merge(end),
             });

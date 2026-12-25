@@ -320,10 +320,21 @@ impl MacroEvaluator {
                     .ok_or_else(|| CtFlow::Err(Error::new(format!("添字 {i} が範囲外")).at(e.span)))
             }
             ExprKind::MethodCall {
-                receiver, method, ..
-            } if method == "to_string" => {
-                let v = self.eval_expr(receiver)?;
-                Ok(CtVal::Str(ct_val_to_str(&v, e.span)?))
+                receiver,
+                method,
+                args,
+            } => {
+                let rv = self.eval_expr(receiver)?;
+                if method == "to_string" && args.is_empty() {
+                    Ok(CtVal::Str(ct_val_to_str(&rv, e.span)?))
+                } else {
+                    let mut vs = Vec::with_capacity(1 + args.len());
+                    vs.push(rv);
+                    for a in args {
+                        vs.push(self.eval_expr(a)?);
+                    }
+                    self.eval_builtin(method, vs, e.span)
+                }
             }
             ExprKind::PathCall { path, args, .. } if path.len() == 1 => {
                 let mut vs = Vec::with_capacity(args.len());

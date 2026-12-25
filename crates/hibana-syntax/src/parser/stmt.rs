@@ -32,7 +32,10 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_block_contents(&mut self, close: &str) -> R<(Vec<Stmt>, Option<Box<Expr>>)> {
+    pub(crate) fn parse_block_contents(
+        &mut self,
+        close: &str,
+    ) -> R<(Vec<Stmt>, Option<Box<Expr>>)> {
         let mut stmts = Vec::new();
         let mut last_had_semi = false;
         self.skip_semi();

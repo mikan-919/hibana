@@ -232,11 +232,11 @@ fn main() {
 
     // 5. `main` から未提供の `with` 要求が漏れるケース
     let bad_effect = r#"
-trait Secret {
-    fn token(self) -> String
+capability Secret {
+    fn token() -> String
 }
 fn leak() -> String with Secret {
-    token()
+    Secret::token()
 }
 fn main() {
     put(leak())
@@ -390,35 +390,21 @@ impl Display for Point {
     }
 }
 
-pub trait Logger {
-    fn log(self, msg: String) with Console
-}
-
-struct PrefixLogger {
-    prefix: String,
-}
-
-impl Logger for PrefixLogger {
-    fn log(self, msg: String) with Console {
-        Console::println(self.prefix + msg)
-    }
-}
-
-trait Fail {
-    fn fail(self, reason: String) -> never
+pub capability Logger {
+    fn log(msg: String) with Console
 }
 
 pub fn emit_both(msg: String)
-with Logger(logger), Console {
-    logger.log(msg)
+with Logger, Console {
+    Logger::log(msg)
     println('raw:' + msg)
 }
 
-fn parse_pos(n: int) -> int[r -> r > 0] with Fail {
+fn parse_pos(n: int) -> int[r -> r > 0] with Fail<String> {
     if n > 0 {
         n
     } else {
-        fail(`non-positive: {n}`)
+        Fail::fail(`non-positive: {n}`)
     }
 }
 
@@ -427,26 +413,30 @@ fn main() {
     let p = Point { x: 1.5, y: -0.0 }
     put(`uid={u.0} pt={p.to_string()}`)
 
-    // struct impl による Logger 提供 + Console 自体のフック差し替え
-    with Console(fn(line) { Console::println('[STDOUT] ' + line) }) {
-        with Logger(PrefixLogger { prefix: '[INFO] ' }) {
+    // Logger ケイパビリティ提供 + Console 自体のフック差し替え
+    with Console { println(line) -> Console::println('[STDOUT] ' + line) } in {
+        with Logger { log(msg) -> Console::println('[INFO] ' + msg) } in {
             emit_both('boot')
         }
     }
 
     // exit による早期脱出と再開
-    let ok_val = with Fail(fn(err) {
-        put('failed: ' + err)
-        exit 999
-    }) {
+    let ok_val = with Fail<String> {
+        fail(err) -> {
+            put('failed: ' + err)
+            exit 999
+        }
+    } in {
         parse_pos(7) + 10
     }
     put(ok_val)
 
-    let aborted_val = with Fail(fn(err) {
-        put('failed: ' + err)
-        exit 999
-    }) {
+    let aborted_val = with Fail<String> {
+        fail(err) -> {
+            put('failed: ' + err)
+            exit 999
+        }
+    } in {
         let v = parse_pos(0)
         put('never-printed')
         v + 10
@@ -455,7 +445,7 @@ fn main() {
 
     // クロージャと while break/continue
     let base = 100
-    let add_base = fn(x: int) -> int { x + base }
+    let add_base = { x: int -> x + base }
     let mut i = 0
     let mut total = 0
     while i < 6 {

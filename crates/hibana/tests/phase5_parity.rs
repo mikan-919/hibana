@@ -198,20 +198,20 @@ enum Expr {
     Neg(v: int),
 }
 
-trait Offset {
-    fn bias(self) -> int
+capability Offset {
+    fn bias() -> int
 }
 
-fn eval_expr(e: Expr) -> int with Offset(o) {
+fn eval_expr(e: Expr) -> int with Offset {
     match e {
-        Num(v) -> v + o.bias(),
-        Add(a, b) -> a + b + o.bias(),
+        Num(v) -> v + Offset::bias(),
+        Add(a, b) -> a + b + Offset::bias(),
         Neg(v) -> -v,
     }
 }
 
 fn parse_and_scale(raw: String, factor: Small) -> Result<int, String> {
-    let n = parse_int(raw)?
+    let n = raw.parse_int()?
     let pos = refine<Positive>(n)?
     Ok(pos * factor)
 }
@@ -223,8 +223,8 @@ fn dot_small(a: Small, b: Small, c: Small, d: Small) -> int {
 fn main() {
     // 1. UInt8 (1-byte stride Vec<Byte>) + ProvenInBounds Small ALU
     let mut bytes: Vec<Byte> = [10, 20, 250]
-    bytes = push(bytes, 5)
-    bytes = set_at(bytes, 1, 99)
+    bytes = bytes.push(5)
+    bytes = bytes.set_at(1, 99)
     put(bytes)
     let mut bsum = 0
     for b in bytes {
@@ -239,21 +239,21 @@ fn main() {
     put(parse_and_scale('abc', 3))
 
     // 3. Ref<T> mutable cell & identity
-    let c1 = new_ref(100)
+    let c1 = Ref::new(100)
     let c2 = c1
-    let c3 = new_ref(100)
-    write(c2, read(c1) + 23)
-    put(`{read(c1)},{c1 == c2},{c1 == c3}`)
+    let c3 = Ref::new(100)
+    c2.set(c1.get() + 23)
+    put(`{c1.get()},{c1 == c2},{c1 == c3}`)
 
-    // 4. Closures + nested `with` handlers + `exit` unwinding across frames
-    let v1 = with Offset(fn() -> int { 7 }) {
+    // 4. Closures + nested `with ... in` handlers + `exit` unwinding across frames
+    let v1 = with Offset { bias() -> 7 } in {
         let items = [Num(3), Add(10, 20), Neg(4)]
-        let mapped = map(items, fn(it: Expr) -> int { eval_expr(it) })
-        fold(mapped, 0, fn(acc: int, x: int) -> int { acc + x })
+        let mapped = items.map({ it: Expr -> eval_expr(it) })
+        mapped.fold(0, { acc: int, x: int -> acc + x })
     }
     put(v1)
 
-    let escaped = with Offset(fn() -> int { exit 777 }) {
+    let escaped = with Offset { bias() -> exit 777 } in {
         eval_expr(Num(1)) + 1000
     }
     put(escaped)
@@ -261,20 +261,20 @@ fn main() {
     // 5. Float64 arithmetic, fractional pow, sqrt, floor, -0.0
     let root2 = math::sqrt(2.0)
     let pow_half = 2.0 ** 0.5
-    put(math::floor(root2 * 1000000.0))
-    put(math::floor(pow_half * 1000000.0))
+    put((root2 * 1000000.0).floor())
+    put((pow_half * 1000000.0).floor())
     put(2.5 ** 2.0)
     put(-0.0)
 
     // 6. UTF-8 multibyte String operations
     let s = '火花コンパイラ'
-    put(len(s))
-    put(slice(s, 0, 2))
-    put(slice(s, 2, 7))
-    put(starts_with(s, '火花'))
-    put(split('a,bb,ccc', ','))
-    put(chars('あい'))
-    put(code('A'))
+    put(s.len())
+    put(s.slice(0, 2))
+    put(s.slice(2, 7))
+    put(s.starts_with('火花'))
+    put('a,bb,ccc'.split(','))
+    put('あい'.chars())
+    put('A'.code())
 }
 "#;
 
@@ -502,7 +502,7 @@ console.log(JSON.stringify({ logs, sum, okRes, errRes, packed, scaled }));
     assert!(err_nested_refined.to_string().contains("細分化型"));
 
     let err_ref = hibana::compile_wasm_library(
-        "pub fn f(r: Ref<int>) -> int with {} { read(r) }",
+        "pub fn f(r: Ref<int>) -> int with {} { r.get() }",
         None,
         &["f"],
     )
@@ -587,47 +587,38 @@ fn cli_hibana_build_and_std_build_fs_capabilities() {
     let exe_bytes = fs::read(dir.join("cli_out/first_win.exe")).expect("read first_win.exe");
     assert_eq!(&exe_bytes[0..2], b"MZ");
 
-    // 3. `hibana test` 内での `with Fs(...)` / `with Env(...)` モック差し替え（実ディスク書き込みゼロで検証）
+    // 3. `hibana test` 内での `with Fs { ... } in` / `with Env { ... } in` モック差し替え（実ディスク書き込みゼロで検証）
     let mock_test_src = r#"
-use std -> { assert_eq }
-use std::fs
+use std -> { assert_eq, Ok }
 use std::fs -> { Fs }
-use std::env
 use std::env -> { Env }
 
-struct MockFs {
-    sink: Ref<String>,
-}
-
-impl Fs for MockFs {
-    fn write_bytes(self, path: String, bytes: Vec<int>) {
-        let b0 = if len(bytes) > 0 { bytes[0] } else { -1 }
-        write(self.sink, `{path}:{len(bytes)}:{b0}`)
-    }
-    fn read_text(self, path: String) -> String {
-        `mock-read:{path}`
-    }
-    fn write_text(self, path: String, text: String) {
-        write(self.sink, `{path}={text}`)
-    }
-}
-
-fn emit_header(dest: String) with Fs(f) {
-    fs::write_bytes(dest, [72, 66, 50])
+fn emit_header(dest: String) with Fs, Fail<String> {
+    Fs::write_bytes(dest, [72, 66, 51])?
 }
 
 test 'mock Fs and Env capabilities in memory' {
-    let logged = new_ref('')
-    let mfs = MockFs { sink: logged }
-    with Fs(mfs) {
+    let logged = Ref::new('')
+    with Fs {
+        write_bytes(path, bytes) -> {
+            let b0 = if bytes.len() > 0 { bytes[0] } else { -1 }
+            logged.set(`{path}:{bytes.len()}:{b0}`)
+            Ok(())
+        },
+        read_text(path) -> Ok(`mock-read:{path}`),
+        write_text(path, text) -> {
+            logged.set(`{path}={text}`)
+            Ok(())
+        },
+    } in {
         emit_header('virtual/out.bin')
-        assert_eq(read(logged), 'virtual/out.bin:3:72')
-        assert_eq(fs::read_text('in.txt'), 'mock-read:in.txt')
-        fs::write_text('out.txt', 'hello')
-        assert_eq(read(logged), 'out.txt=hello')
+        assert_eq(logged.get(), 'virtual/out.bin:3:72')
+        assert_eq(Fs::read_text('in.txt')?, 'mock-read:in.txt')
+        Fs::write_text('out.txt', 'hello')?
+        assert_eq(logged.get(), 'out.txt=hello')
     }
-    with Env(fn() -> Vec<String> { ['--check', 'draft.txt'] }) {
-        assert_eq(env::args(), ['--check', 'draft.txt'])
+    with Env { args() -> ['--check', 'draft.txt'] } in {
+        assert_eq(Env::args(), ['--check', 'draft.txt'])
     }
 }
 "#;
@@ -639,8 +630,10 @@ test 'mock Fs and Env capabilities in memory' {
     assert!(hibana::to_js(&build_src).is_err());
     assert!(hibana::to_wasm(&build_src).is_err());
     assert!(hibana::to_native(&build_src, TargetOs::LinuxX64).is_err());
-    assert!(hibana::to_wasm("use std::env\nfn main() { put(env::args()) }\n").is_err());
-    assert!(hibana::to_wasm("use std::fs\nfn main() { put(fs::read_text('a')) }\n").is_err());
+    assert!(hibana::to_wasm("use std::env -> { Env }\nfn main() { put(Env::args()) }\n").is_err());
+    assert!(
+        hibana::to_wasm("use std::fs -> { Fs }\nfn main() { put(Fs::read_text('a')) }\n").is_err()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

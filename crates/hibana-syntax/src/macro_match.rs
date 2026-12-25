@@ -538,7 +538,21 @@ pub(crate) fn tokens_to_surface_text(toks: &[Token]) -> String {
             Tok::Ident(s) => out.push_str(s),
             Tok::Kw(k) => out.push_str(k),
             Tok::Punct(p) => out.push_str(p),
-            Tok::Str(s) => out.push_str(&format!("{s:?}")),
+            Tok::Str(s) => {
+                out.push('\'');
+                for ch in s.chars() {
+                    match ch {
+                        '\\' => out.push_str("\\\\"),
+                        '\'' => out.push_str("\\'"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        '\0' => out.push_str("\\0"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('\'');
+            }
             Tok::Int(n) => out.push_str(&n.to_string()),
             Tok::Float(x) => out.push_str(&x.to_string()),
             Tok::Raw(c) => out.push(*c),

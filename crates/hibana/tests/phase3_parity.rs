@@ -303,7 +303,7 @@ fn main() {
             "dep::Choice",
         ),
         (
-            "trait Internal { fn value(self) -> int }\npub fn need() -> int with Internal { Internal::value() }",
+            "capability Internal { fn value() -> int }\npub fn need() -> int with Internal { Internal::value() }",
             "dep::need",
         ),
     ] {
@@ -408,10 +408,10 @@ fn golden_ref_invariance_for_loops_pow_strings_and_math() {
     let ref_covariant_bad = r#"
 type Pos = int[x -> x > 0]
 fn clobber(r: Ref<int>) {
-    write(r, -5)
+    r.set(-5)
 }
 fn main() {
-    let rp: Ref<Pos> = new_ref(10)
+    let rp: Ref<Pos> = Ref::new(10)
     clobber(rp)
 }
 "#;
@@ -424,10 +424,10 @@ fn main() {
     let ref_contravariant_bad = r#"
 type Pos = int[x -> x > 0]
 fn read_pos(r: Ref<Pos>) -> Pos {
-    read(r)
+    r.get()
 }
 fn main() {
-    let ri: Ref<int> = new_ref(10)
+    let ri: Ref<int> = Ref::new(10)
     put(read_pos(ri))
 }
 "#;
@@ -438,12 +438,12 @@ fn main() {
         "Ref<int> -> Ref<Pos> must be rejected, got: {err_contra}"
     );
 
-    // 一方、同じ細分化型 `Ref<Pos>` 同士の受け渡しと `write(rp, 0)` の細分化違反検出は正しく機能する
+    // 一方、同じ細分化型 `Ref<Pos>` 同士の受け渡しと `rp.set(0)` の細分化違反検出は正しく機能する
     let ref_write_bad = r#"
 type Pos = int[x -> x > 0]
 fn main() {
-    let rp: Ref<Pos> = new_ref(10)
-    write(rp, 0)
+    let rp: Ref<Pos> = Ref::new(10)
+    rp.set(0)
 }
 "#;
     let err_write = hibana::compile_to_core(ref_write_bad).unwrap_err();
@@ -575,14 +575,14 @@ test '単体テスト' {
 }
 
 test '配列操作' {
-    let cell = new_ref(10)
+    let cell = Ref::new(10)
     describe '更新と独立性' {
         it '1 回目の加算' {
-            write(cell, read(cell) + 5)
-            assert_eq(read(cell), 15)
+            cell.set(cell.get() + 5)
+            assert_eq(cell.get(), 15)
         }
         it '2 回目も初期値 10 から始まる' {
-            assert_eq(read(cell), 10)
+            assert_eq(cell.get(), 10)
         }
     }
 }

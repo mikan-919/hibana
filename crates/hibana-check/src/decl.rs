@@ -111,6 +111,7 @@ pub struct GlobalCtx<'a> {
     pub traits_hir: HashMap<TraitId, &'a HirTrait>,
     pub fns_hir: HashMap<HirFnId, &'a HirFn>,
     pub externs_hir: HashMap<HirExternFnId, &'a HirExternFn>,
+    pub visible_fns: HashMap<(ModuleId, String), &'a [HirFnId]>,
     pub struct_names: HashMap<HirStructId, String>,
     pub enum_names: HashMap<HirEnumId, String>,
 
@@ -145,6 +146,11 @@ impl<'a> GlobalCtx<'a> {
         let traits_hir = hir.traits.iter().map(|t| (t.id, t)).collect();
         let fns_hir = hir.functions.iter().map(|f| (f.id, f)).collect();
         let externs_hir = hir.extern_fns.iter().map(|e| (e.id, e)).collect();
+        let visible_fns = hir
+            .visible_fns
+            .iter()
+            .map(|(m, name, fids)| ((*m, name.clone()), fids.as_slice()))
+            .collect();
 
         let struct_names = hir
             .structs
@@ -172,6 +178,7 @@ impl<'a> GlobalCtx<'a> {
             traits_hir,
             fns_hir,
             externs_hir,
+            visible_fns,
             struct_names,
             enum_names,
             mono_structs: HashMap::new(),
@@ -413,6 +420,15 @@ impl<'a> GlobalCtx<'a> {
                 args,
             } if args.len() == 1 => {
                 let inner = self.eval_refinement_pred(&args[0], syms)?;
+                Ok(SymTerm::Len(Rc::new(inner)))
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if method == "len" && args.is_empty() => {
+                let inner = self.eval_refinement_pred(receiver, syms)?;
                 Ok(SymTerm::Len(Rc::new(inner)))
             }
             HirExprKind::Field { base, field } => {
@@ -660,7 +676,7 @@ impl<'a> GlobalCtx<'a> {
         let ret_ty = self.resolve_type(&hfn.ret, &subst, None, &param_syms_map)?;
         let ret_rep = self.physical_rep_of_ty(&ret_ty, &param_facts)?;
 
-        let effects = match &hfn.effects {
+        let mut effects = match &hfn.effects {
             Some(reqs) => {
                 self.resolve_effect_reqs(reqs, &subst, None, &param_syms_map)?
                     .0
@@ -671,6 +687,11 @@ impl<'a> GlobalCtx<'a> {
                 .cloned()
                 .unwrap_or_default(),
         };
+        if hfn.effects.is_none()
+            && crate::try_fail::auto_caught_fail_error_ty(&ret_ty, self.hir).is_some()
+        {
+            effects.retain(|e| e.trait_id != hibana_hir::BUILTIN_FAIL_TRAIT.0);
+        }
 
         let core_fn_id = self.fresh_fn_id();
         let sig = MonoFnSig {

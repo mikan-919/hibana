@@ -1,13 +1,13 @@
-//! 式の降下・衛生スコープ＆生成元モジュール（`origin_mod`）権限解決・組み込み関数解決。
+//! 式の降下（リテラル・演算子・`?`・`try`・UFCS `MethodCall`・`with ... in`・`match`・ラムダ）。
 
 use super::{CtorRef, LowerCtx, TypeDefRef, split_path_mod_and_name};
 use crate::{
     BUILTIN_CONSOLE_TRAIT, BinaryOp, BuiltinCall, HirExpr, HirExprKind, HirLambdaParam,
-    HirMatchArm, HirType, HirWithProvision,
+    HirMatchArm, HirPropagateMap, HirWithOpArm, HirWithProvision,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
-use hibana_syntax::{Expr, ExprKind, TemplatePart, TypeExpr};
+use hibana_syntax::{Expr, ExprKind, TemplatePart};
 
 impl LowerCtx {
     pub(crate) fn lower_expr(&mut self, expr: &Expr) -> R<HirExpr> {
@@ -35,7 +35,34 @@ impl LowerCtx {
                 lhs: Box::new(self.lower_expr(lhs)?),
                 rhs: Box::new(self.lower_expr(rhs)?),
             },
-            ExprKind::Try(inner) => HirExprKind::Try(Box::new(self.lower_expr(inner)?)),
+            ExprKind::Propagate {
+                expr: inner,
+                err_map,
+            } => {
+                let hinner = self.lower_expr(inner)?;
+                let hmap = match err_map {
+                    None => None,
+                    Some(m) => {
+                        self.push_scope();
+                        let hbinder = m.binder.as_ref().map(|(name, ctx)| {
+                            let id = self.bind_local(name.clone(), *ctx, false);
+                            (id, name.clone())
+                        });
+                        let hbody = self.lower_block(&m.body)?;
+                        self.pop_scope();
+                        Some(HirPropagateMap {
+                            binder: hbinder,
+                            body: hbody,
+                            span: m.span,
+                        })
+                    }
+                };
+                HirExprKind::Propagate {
+                    expr: Box::new(hinner),
+                    err_map: hmap,
+                }
+            }
+            ExprKind::TryBlock(b) => HirExprKind::TryBlock(self.lower_block(b)?),
             ExprKind::Array(elems) => HirExprKind::Array(self.lower_expr_list(elems)?),
             ExprKind::Index { base, index } => HirExprKind::Index {
                 base: Box::new(self.lower_expr(base)?),
@@ -67,46 +94,58 @@ impl LowerCtx {
                 method,
                 args,
             } => {
-                let hargs = self.lower_expr_list(args)?;
+                let mut call_mod = self.cur_mod;
                 if let ExprKind::Path(p, ctx) = &receiver.kind
                     && p.len() == 1
                 {
                     let rname = &p[0];
                     let from_mod = self.eff_mod(*ctx);
-                    if self.lookup_local(rname, *ctx).is_none() {
-                        if let Some(trait_id) = self.lookup_named_req(rname, *ctx) {
-                            let has_method = self
-                                .trait_methods
-                                .get(&trait_id)
-                                .is_some_and(|ms| ms.iter().any(|m| m == method));
-                            if !has_method {
-                                return self.err(
-                                    format!("要求 {rname} にメソッド {method} はありません"),
-                                    span,
-                                );
-                            }
-                            return Ok(HirExpr {
-                                kind: HirExprKind::CallEffect {
-                                    trait_id,
-                                    alias: Some(rname.clone()),
-                                    method: method.clone(),
-                                    args: hargs,
-                                },
-                                span,
-                            });
-                        }
-                        if self.imports[&from_mod].qualified_mods.contains_key(rname) {
-                            return self.err(
-                                format!(
-                                    "モジュールの呼び出しには '.' ではなく '{rname}::{method}(...)' を使ってください"
-                                ),
-                                span,
-                            );
-                        }
+                    call_mod = from_mod;
+                    if self.lookup_local(rname, *ctx).is_none()
+                        && self.imports[&from_mod].qualified_mods.contains_key(rname)
+                    {
+                        return self.err(
+                            format!(
+                                "モジュールの呼び出しには '.' ではなく '{rname}::{method}(...)' を使ってください"
+                            ),
+                            span,
+                        );
                     }
                 }
+                let hrecv = self.lower_expr(receiver)?;
+                let hargs = self.lower_expr_list(args)?;
+                if method == "println" && hargs.is_empty() {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::CallEffect {
+                            trait_id: BUILTIN_CONSOLE_TRAIT,
+                            alias: None,
+                            method: "println".into(),
+                            args: vec![hrecv],
+                        },
+                        span,
+                    });
+                }
+                if method == "put" && hargs.is_empty() {
+                    let to_str = HirExpr {
+                        kind: HirExprKind::CallBuiltin {
+                            builtin: BuiltinCall::ToString,
+                            args: vec![hrecv],
+                        },
+                        span,
+                    };
+                    return Ok(HirExpr {
+                        kind: HirExprKind::CallEffect {
+                            trait_id: BUILTIN_CONSOLE_TRAIT,
+                            alias: None,
+                            method: "println".into(),
+                            args: vec![to_str],
+                        },
+                        span,
+                    });
+                }
                 HirExprKind::MethodCall {
-                    receiver: Box::new(self.lower_expr(receiver)?),
+                    from_mod: call_mod,
+                    receiver: Box::new(hrecv),
                     method: method.clone(),
                     args: hargs,
                 }
@@ -208,25 +247,66 @@ impl LowerCtx {
             ExprKind::Block(b) => HirExprKind::Block(self.lower_block(b)?),
             ExprKind::With { provisions, body } => {
                 let mut hprovs = Vec::with_capacity(provisions.len());
-                let mut provided_traits = Vec::with_capacity(provisions.len());
                 for p in provisions {
-                    let (trait_id, _) = self.lookup_trait_def_ctx(
-                        p.ctx,
-                        p.module.as_deref(),
-                        &p.trait_name,
-                        p.span,
-                    )?;
-                    let hhandler = self.lower_expr(&p.handler)?;
-                    provided_traits.push(trait_id);
+                    let (trait_id, arity) =
+                        self.lookup_trait_def_ctx(p.ctx, p.module.as_deref(), &p.cap_name, p.span)?;
+                    if !self.trait_is_cap.get(&trait_id).copied().unwrap_or(false) {
+                        return self.err(
+                            format!(
+                                "{} は trait のため with ハンドラでは提供できません（capability のみ提供可能です）",
+                                p.cap_name
+                            ),
+                            p.span,
+                        );
+                    }
+                    if !p.type_args.is_empty() && p.type_args.len() != arity {
+                        return self.err(
+                            format!(
+                                "ケイパビリティ {} の型引数数が一致しません（期待: {arity}, 実際: {}）",
+                                p.cap_name,
+                                p.type_args.len()
+                            ),
+                            p.span,
+                        );
+                    }
+                    let mut htype_args = Vec::with_capacity(p.type_args.len());
+                    for ta in &p.type_args {
+                        htype_args.push(self.lower_type(ta)?);
+                    }
+                    let mut harms = Vec::with_capacity(p.arms.len());
+                    for arm in &p.arms {
+                        self.push_scope();
+                        let mut hparams = Vec::with_capacity(arm.params.len());
+                        for (pname, pctx, pty) in &arm.params {
+                            let hty = match pty {
+                                Some(t) => Some(self.lower_type(t)?),
+                                None => None,
+                            };
+                            let pid = self.bind_local(pname.clone(), *pctx, false);
+                            hparams.push(HirLambdaParam {
+                                id: pid,
+                                name: pname.clone(),
+                                ty: hty,
+                                span: arm.span,
+                            });
+                        }
+                        let arm_body = self.lower_block(&arm.body)?;
+                        self.pop_scope();
+                        harms.push(HirWithOpArm {
+                            op_name: arm.op_name.clone(),
+                            params: hparams,
+                            body: arm_body,
+                            span: arm.span,
+                        });
+                    }
                     hprovs.push(HirWithProvision {
                         trait_id,
-                        handler: hhandler,
+                        type_args: htype_args,
+                        arms: harms,
                         span: p.span,
                     });
                 }
-                self.unnamed_reqs.push(provided_traits);
                 let hbody = self.lower_block(body)?;
-                self.unnamed_reqs.pop();
                 HirExprKind::With {
                     provisions: hprovs,
                     body: hbody,
@@ -240,18 +320,20 @@ impl LowerCtx {
         Ok(HirExpr { kind, span })
     }
 
-    fn lower_path_value(&mut self, path: &[String], ctx: SyntaxContext, span: Span) -> R<HirExpr> {
+    pub(crate) fn lower_path_value(
+        &mut self,
+        path: &[String],
+        ctx: SyntaxContext,
+        span: Span,
+    ) -> R<HirExpr> {
         let from_mod = self.eff_mod(ctx);
-        if let [name] = path {
-            if let Some((id, _)) = self.lookup_local(name, ctx) {
-                return Ok(HirExpr {
-                    kind: HirExprKind::Local(id),
-                    span,
-                });
-            }
-            if self.lookup_named_req(name, ctx).is_some() {
-                return self.err(format!("要求の名前 {name} は値として使えません"), span);
-            }
+        if let [name] = path
+            && let Some((id, _)) = self.lookup_local(name, ctx)
+        {
+            return Ok(HirExpr {
+                kind: HirExprKind::Local(id),
+                span,
+            });
         }
         if let Some(cref) = self.lookup_ctor_path_ctx(ctx, path, span)? {
             match cref {
@@ -339,421 +421,6 @@ impl LowerCtx {
             }
             _ => self.err(format!("未定義のパス: {}", path.join("::")), span),
         }
-    }
-
-    fn lower_path_call(
-        &mut self,
-        path: &[String],
-        ctx: SyntaxContext,
-        type_args: &[TypeExpr],
-        args: &[Expr],
-        span: Span,
-    ) -> R<HirExpr> {
-        let from_mod = self.eff_mod(ctx);
-        let mut htype_args = Vec::with_capacity(type_args.len());
-        for ta in type_args {
-            htype_args.push(self.lower_type(ta)?);
-        }
-        let hargs = self.lower_expr_list(args)?;
-
-        if let [name] = path {
-            if name == "refine" {
-                if htype_args.len() != 1 || hargs.len() != 1 {
-                    return self.err("refine は refine<型>(値) の形で呼び出してください", span);
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallBuiltin {
-                        builtin: BuiltinCall::Refine(Box::new(htype_args.pop().unwrap())),
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            if htype_args.is_empty()
-                && let Some((local_id, _)) = self.lookup_local(name, ctx)
-            {
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallIndirect {
-                        callee: Box::new(HirExpr {
-                            kind: HirExprKind::Local(local_id),
-                            span,
-                        }),
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            if let Some(cref) = self.lookup_ctor_unqualified_ctx(ctx, name, span)? {
-                return self.build_ctor_expr(cref, htype_args, hargs, span);
-            }
-            if let Some(&(fid, _)) = self.exports[&from_mod].fns.get(name) {
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallFn {
-                        callee: fid,
-                        type_args: htype_args,
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            if let Some(cands) = self.imports[&from_mod].imported_fns.get(name) {
-                if cands.len() > 1 {
-                    return self.err(
-                        format!("インポートされた関数 {name} が複数のモジュールにあり曖昧です"),
-                        span,
-                    );
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallFn {
-                        callee: cands[0].1,
-                        type_args: htype_args,
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            for (&mid, exp) in &self.exports {
-                if mid != from_mod
-                    && !self.builtin_lib_mods.contains(&mid)
-                    && let Some(&(_, is_pub)) = exp.fns.get(name)
-                    && !is_pub
-                {
-                    return self.err(format!("関数 {name} は非公開です"), span);
-                }
-            }
-            return self.lower_builtin_or_effect_call(name, ctx, hargs, span);
-        }
-
-        if let Some(cref) = self.lookup_ctor_path_ctx(ctx, path, span)? {
-            return self.build_ctor_expr(cref, htype_args, hargs, span);
-        }
-
-        if let [a, b] = path {
-            if let Some(&(fid, _)) = self.exports[&from_mod]
-                .assoc_fns
-                .get(&(a.clone(), b.clone()))
-            {
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallFn {
-                        callee: fid,
-                        type_args: htype_args,
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            if let Some(cands) = self.imports[&from_mod]
-                .imported_assoc_fns
-                .get(&(a.clone(), b.clone()))
-            {
-                if cands.len() > 1 {
-                    return self.err(
-                        format!("関連関数 {a}::{b} が複数のモジュールにあり曖昧です"),
-                        span,
-                    );
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallFn {
-                        callee: cands[0].1,
-                        type_args: htype_args,
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            if a == "Console"
-                || self.exports[&from_mod].traits.contains_key(a)
-                || self.imports[&from_mod].imported_traits.contains_key(a)
-            {
-                let (trait_id, _) = self.lookup_trait_def_ctx(ctx, None, a, span)?;
-                let has_m = self
-                    .trait_methods
-                    .get(&trait_id)
-                    .is_some_and(|ms| ms.iter().any(|m| m == b));
-                if !has_m {
-                    return self.err(format!("トレイト {a} にメソッド {b} はありません"), span);
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallEffect {
-                        trait_id,
-                        alias: None,
-                        method: b.clone(),
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            let target_id = self.resolve_qualified_mod_from(from_mod, a, span)?;
-            if let Some(&(fid, is_pub)) = self.exports[&target_id].fns.get(b) {
-                if target_id != from_mod && !is_pub {
-                    return self.err(format!("関数 {a}::{b} は非公開です"), span);
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallFn {
-                        callee: fid,
-                        type_args: htype_args,
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-            return self.err(format!("未定義の関数: {a}::{b}"), span);
-        }
-
-        if let [mname, tname, fname] = path {
-            let target_id = self.resolve_qualified_mod_from(from_mod, mname, span)?;
-            if let Some(&(fid, is_pub)) = self.exports[&target_id]
-                .assoc_fns
-                .get(&(tname.clone(), fname.clone()))
-            {
-                if target_id != from_mod && !is_pub {
-                    return self.err(format!("関数 {mname}::{tname}::{fname} は非公開です"), span);
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallFn {
-                        callee: fid,
-                        type_args: htype_args,
-                        args: hargs,
-                    },
-                    span,
-                });
-            }
-        }
-
-        self.err(format!("未定義の呼び出し: {}", path.join("::")), span)
-    }
-
-    fn build_ctor_expr(
-        &self,
-        cref: CtorRef,
-        type_args: Vec<HirType>,
-        args: Vec<HirExpr>,
-        span: Span,
-    ) -> R<HirExpr> {
-        match cref {
-            CtorRef::TupleStruct {
-                struct_id, arity, ..
-            } => {
-                if args.len() != arity {
-                    return self.err("タプル構造体の引数数が一致しません", span);
-                }
-                let fields = args
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, e)| (i.to_string(), e))
-                    .collect();
-                Ok(HirExpr {
-                    kind: HirExprKind::StructLit {
-                        struct_id,
-                        type_args,
-                        fields,
-                    },
-                    span,
-                })
-            }
-            CtorRef::Variant {
-                enum_id,
-                variant_index,
-                field_count,
-                ..
-            } => {
-                if args.len() != field_count {
-                    return self.err("構築子の引数数が一致しません", span);
-                }
-                Ok(HirExpr {
-                    kind: HirExprKind::EnumLit {
-                        enum_id,
-                        variant_index,
-                        type_args,
-                        fields: args,
-                    },
-                    span,
-                })
-            }
-        }
-    }
-
-    fn lower_builtin_or_effect_call(
-        &mut self,
-        name: &str,
-        ctx: SyntaxContext,
-        args: Vec<HirExpr>,
-        span: Span,
-    ) -> R<HirExpr> {
-        let from_mod = self.eff_mod(ctx);
-        // 組み込みライブラリ専用内部フック（利用者モジュールからは未定義とする: spec §9）
-        if self.builtin_lib_mods.contains(&from_mod) {
-            match name {
-                "__parse_int" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::StrParseInt,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__math_sqrt" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::FloatSqrt,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__math_floor" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::FloatFloor,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__parallel_join" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::ParallelJoin,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                _ => {}
-            }
-        }
-
-        let builtin = match name {
-            "println" => {
-                if args.len() != 1 {
-                    return self.err("println の引数は 1 個です", span);
-                }
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallEffect {
-                        trait_id: BUILTIN_CONSOLE_TRAIT,
-                        alias: None,
-                        method: "println".into(),
-                        args,
-                    },
-                    span,
-                });
-            }
-            "put" => {
-                if args.len() != 1 {
-                    return self.err("put の引数は 1 個です", span);
-                }
-                let to_str = HirExpr {
-                    kind: HirExprKind::CallBuiltin {
-                        builtin: BuiltinCall::ToString,
-                        args,
-                    },
-                    span,
-                };
-                return Ok(HirExpr {
-                    kind: HirExprKind::CallEffect {
-                        trait_id: BUILTIN_CONSOLE_TRAIT,
-                        alias: None,
-                        method: "println".into(),
-                        args: vec![to_str],
-                    },
-                    span,
-                });
-            }
-            "len" => Some(BuiltinCall::Len),
-            "push" => Some(BuiltinCall::Push),
-            "set_at" => Some(BuiltinCall::SetAt),
-            "panic" => Some(BuiltinCall::Panic),
-            "split" => Some(BuiltinCall::StrSplit),
-            "slice" => Some(BuiltinCall::StrSlice),
-            "starts_with" => Some(BuiltinCall::StrStartsWith),
-            "chars" => Some(BuiltinCall::StrChars),
-            "code" => Some(BuiltinCall::StrCode),
-            "new_ref" | "ref" => Some(BuiltinCall::RefNew),
-            "read" => Some(BuiltinCall::RefRead),
-            "write" => Some(BuiltinCall::RefWrite),
-            "sleep_ms" => Some(BuiltinCall::AsyncSleep),
-            "yield_now" => Some(BuiltinCall::AsyncYield),
-            "all" => Some(BuiltinCall::ParallelAll),
-            _ => None,
-        };
-        if let Some(b) = builtin {
-            return Ok(HirExpr {
-                kind: HirExprKind::CallBuiltin { builtin: b, args },
-                span,
-            });
-        }
-
-        let mut active_hits = Vec::new();
-        for scope in self.unnamed_reqs.iter().rev() {
-            for &tid in scope {
-                if self
-                    .trait_methods
-                    .get(&tid)
-                    .is_some_and(|ms| ms.iter().any(|m| m == name))
-                    && !active_hits.contains(&tid)
-                {
-                    active_hits.push(tid);
-                }
-            }
-        }
-        if active_hits.len() > 1 {
-            return self.err(format!("要求の操作 {name} が曖昧です"), span);
-        }
-        if let [trait_id] = active_hits.as_slice() {
-            return Ok(HirExpr {
-                kind: HirExprKind::CallEffect {
-                    trait_id: *trait_id,
-                    alias: None,
-                    method: name.to_string(),
-                    args,
-                },
-                span,
-            });
-        }
-
-        let mut visible_traits = vec![BUILTIN_CONSOLE_TRAIT];
-        for &(tid, _, _) in self.exports[&from_mod].traits.values() {
-            if !visible_traits.contains(&tid) {
-                visible_traits.push(tid);
-            }
-        }
-        for cands in self.imports[&from_mod].imported_traits.values() {
-            for &(_, tid, _) in cands {
-                if !visible_traits.contains(&tid) {
-                    visible_traits.push(tid);
-                }
-            }
-        }
-        let mut global_hits = Vec::new();
-        for tid in visible_traits {
-            if self
-                .trait_methods
-                .get(&tid)
-                .is_some_and(|ms| ms.iter().any(|m| m == name))
-            {
-                global_hits.push(tid);
-            }
-        }
-        if let [trait_id] = global_hits.as_slice() {
-            return Ok(HirExpr {
-                kind: HirExprKind::CallEffect {
-                    trait_id: *trait_id,
-                    alias: None,
-                    method: name.to_string(),
-                    args,
-                },
-                span,
-            });
-        }
-        if global_hits.len() > 1 {
-            return self.err(
-                format!("要求の操作 {name} が複数のトレイトにあります"),
-                span,
-            );
-        }
-
-        self.err(format!("未定義の関数: {name}"), span)
     }
 
     pub(crate) fn lower_expr_list(&mut self, exprs: &[Expr]) -> R<Vec<HirExpr>> {
