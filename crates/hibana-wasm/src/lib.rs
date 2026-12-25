@@ -13,6 +13,8 @@ pub mod layout;
 mod runtime;
 mod runtime_show;
 mod runtime_str;
+mod runtime_v04;
+mod runtime_v04_utf8;
 
 pub use glue::{
     WasmBoundaryType, WasmExportSpec, WasmLibraryArtifact, build_abi_json, build_library_dts,
@@ -236,11 +238,23 @@ fn emit_wasm_inner(program: &Program, lib_exports: Option<&[WasmExportSpec]>) ->
         params: vec![ValType::F64, ValType::I32],
         results: vec![ValType::I64],
     });
+    m.rt.fceil = m.alloc_defined_fn(FuncSig {
+        params: vec![ValType::F64, ValType::I32],
+        results: vec![ValType::I64],
+    });
+    m.rt.fround = m.alloc_defined_fn(FuncSig {
+        params: vec![ValType::F64, ValType::I32],
+        results: vec![ValType::I64],
+    });
     m.rt.find_ctx = m.alloc_defined_fn(FuncSig {
         params: vec![ValType::I32, ValType::I32, ValType::I32],
         results: vec![ValType::I32],
     });
     m.rt.root_println = m.alloc_defined_fn(FuncSig {
+        params: vec![ValType::I32, ValType::I32, ValType::I32],
+        results: vec![ValType::I32],
+    });
+    m.rt.root_eprintln = m.alloc_defined_fn(FuncSig {
         params: vec![ValType::I32, ValType::I32, ValType::I32],
         results: vec![ValType::I32],
     });
@@ -256,12 +270,22 @@ fn emit_wasm_inner(program: &Program, lib_exports: Option<&[WasmExportSpec]>) ->
         results: vec![ValType::I32],
     });
     m.rt.str_starts_with = m.alloc_defined_fn(sig_2i32_i32.clone());
+    m.rt.str_ends_with = m.alloc_defined_fn(sig_2i32_i32.clone());
+    m.rt.str_contains = m.alloc_defined_fn(sig_2i32_i32.clone());
+    m.rt.str_index_of = m.alloc_defined_fn(sig_2i32_i32.clone());
     m.rt.str_split = m.alloc_defined_fn(sig_2i32_i32.clone());
     m.rt.str_code = m.alloc_defined_fn(FuncSig {
         params: vec![ValType::I32],
         results: vec![ValType::I64],
     });
+    m.rt.char_from_code = m.alloc_defined_fn(FuncSig {
+        params: vec![ValType::I64],
+        results: vec![ValType::I32],
+    });
     m.rt.parse_int = m.alloc_defined_fn(sig_i32_to_i32.clone());
+    m.rt.parse_float = m.alloc_defined_fn(sig_i32_to_i32.clone());
+    m.rt.str_to_utf8_bytes = m.alloc_defined_fn(sig_i32_to_i32.clone());
+    m.rt.str_from_utf8_bytes = m.alloc_defined_fn(sig_2i32_i32.clone());
     m.rt.i64_str = m.alloc_defined_fn(FuncSig {
         params: vec![ValType::I64],
         results: vec![ValType::I32],
@@ -291,9 +315,11 @@ fn emit_wasm_inner(program: &Program, lib_exports: Option<&[WasmExportSpec]>) ->
         results: vec![ValType::I32],
     });
 
-    // table[0] == root_println（ROOT_CONSOLE_CTX_PTR の table_idx = 0 と対応）
+    // table[0] == root_println, table[1] == root_eprintln
     let root_tbl = m.register_table_fn(m.rt.root_println);
     debug_assert_eq!(root_tbl, 0);
+    let err_tbl = m.register_table_fn(m.rt.root_eprintln);
+    debug_assert_eq!(err_tbl, 1);
 
     // 3. ユーザ定義関数の WASM インデックス確保
     for func in &program.functions {
@@ -424,17 +450,27 @@ fn emit_wasm_inner(program: &Program, lib_exports: Option<&[WasmExportSpec]>) ->
         runtime::build_fdiv(&rt, &m.pool),
         runtime::build_fsqrt(&rt, &m.pool),
         runtime::build_ffloor(&rt, &m.pool),
+        runtime_v04::build_fceil(&rt, &m.pool),
+        runtime_v04::build_fround(&rt, &m.pool),
         runtime::build_find_ctx(&rt, &m.pool),
         runtime::build_root_println(&rt, &m.pool),
+        runtime_v04::build_root_eprintln(&rt, &m.pool),
         runtime_str::build_str_eq(),
         runtime_str::build_str_cmp(),
         runtime_str::build_str_cat(&rt),
         runtime_str::build_utf8_len(),
         runtime_str::build_str_slice(&rt, &m.pool),
         runtime_str::build_str_starts_with(),
+        runtime_v04::build_str_ends_with(),
+        runtime_v04::build_str_contains(),
+        runtime_v04::build_str_index_of(&rt),
         runtime_str::build_str_split(&rt),
         runtime_str::build_str_code(),
+        runtime_v04::build_char_from_code(&rt, &m.pool),
         runtime_str::build_parse_int(&rt, &m.pool),
+        runtime_v04_utf8::build_parse_float(&rt, &m.pool),
+        runtime_v04_utf8::build_str_to_utf8_bytes(&rt),
+        runtime_v04_utf8::build_str_from_utf8_bytes(&rt, &m.pool),
         runtime_str::build_i64_str(&rt),
         runtime_show::build_quote_str(&rt),
         runtime_show::build_show_any(&rt, &m.pool),

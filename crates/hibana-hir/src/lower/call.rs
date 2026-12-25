@@ -2,7 +2,8 @@
 
 use super::{CtorRef, LowerCtx};
 use crate::{
-    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BuiltinCall, HirExpr, HirExprKind, HirType,
+    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT, BuiltinCall, HirExpr,
+    HirExprKind, HirType,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
@@ -79,6 +80,12 @@ impl LowerCtx {
                     },
                     span,
                 });
+            }
+            if !htype_args.is_empty() {
+                return self.err(
+                    format!("組み込みまたは未定義の関数 {name} に型引数は指定できません"),
+                    span,
+                );
             }
             return self.lower_builtin_call(name, ctx, hargs, span);
         }
@@ -168,6 +175,7 @@ impl LowerCtx {
                     return Ok(HirExpr {
                         kind: HirExprKind::CallEffect {
                             trait_id: BUILTIN_FAIL_TRAIT,
+                            type_args: htype_args,
                             alias: None,
                             method: "fail".into(),
                             args: hargs,
@@ -210,7 +218,21 @@ impl LowerCtx {
                     span,
                 });
             }
-            if a == "Console"
+            if matches!(a.as_str(), "Option" | "Result")
+                && let Some(&(fid, _)) = self.exports[&self.std_mod_id]
+                    .assoc_fns
+                    .get(&(a.clone(), b.clone()))
+            {
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallFn {
+                        callee: fid,
+                        type_args: htype_args,
+                        args: hargs,
+                    },
+                    span,
+                });
+            }
+            if matches!(a.as_str(), "Console" | "Stderr")
                 || self.exports[&from_mod].traits.contains_key(a)
                 || self.imports[&from_mod].imported_traits.contains_key(a)
             {
@@ -233,6 +255,7 @@ impl LowerCtx {
                 return Ok(HirExpr {
                     kind: HirExprKind::CallEffect {
                         trait_id,
+                        type_args: htype_args,
                         alias: None,
                         method: b.clone(),
                         args: hargs,
@@ -240,7 +263,19 @@ impl LowerCtx {
                     span,
                 });
             }
-            let target_id = self.resolve_qualified_mod_from(from_mod, a, span)?;
+            let target_id = match self.resolve_qualified_mod_from(from_mod, a, span) {
+                Ok(tid) => tid,
+                Err(e) => {
+                    if matches!(
+                        a.as_str(),
+                        "int" | "float" | "bool" | "String" | "Vec" | "Option" | "Result"
+                    ) || self.exports[&from_mod].types.contains_key(a)
+                    {
+                        return self.err(format!("型 {a} に関連関数 {b} はありません"), span);
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(&(fid, is_pub)) = self.exports[&target_id].fns.get(b) {
                 if target_id != from_mod && !is_pub {
                     return self.err(format!("関数 {a}::{b} は非公開です"), span);
@@ -303,6 +338,7 @@ impl LowerCtx {
                 return Ok(HirExpr {
                     kind: HirExprKind::CallEffect {
                         trait_id,
+                        type_args: htype_args,
                         alias: None,
                         method: fname.clone(),
                         args: hargs,
@@ -374,67 +410,49 @@ impl LowerCtx {
     ) -> R<HirExpr> {
         let from_mod = self.eff_mod(ctx);
         if self.builtin_lib_mods.contains(&from_mod) {
-            match name {
-                "__parse_int" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::StrParseInt,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__math_sqrt" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::FloatSqrt,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__math_floor" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::FloatFloor,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__parallel_join" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::ParallelJoin,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__ref_get" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::RefRead,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                "__ref_set" => {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::CallBuiltin {
-                            builtin: BuiltinCall::RefWrite,
-                            args,
-                        },
-                        span,
-                    });
-                }
-                _ => {}
+            let internal_builtin = match name {
+                "__int_to_float" => Some(BuiltinCall::IntToFloat),
+                "__parse_int" => Some(BuiltinCall::StrParseInt),
+                "__parse_float" => Some(BuiltinCall::StrParseFloat),
+                "__char_from_code" => Some(BuiltinCall::StrCharFromCode),
+                "__str_ends_with" => Some(BuiltinCall::StrEndsWith),
+                "__str_contains" => Some(BuiltinCall::StrContains),
+                "__str_index_of" => Some(BuiltinCall::StrIndexOf),
+                "__to_utf8_bytes" => Some(BuiltinCall::StrToUtf8Bytes),
+                "__from_utf8_bytes" => Some(BuiltinCall::StrFromUtf8Bytes),
+                "__math_abs_float" => Some(BuiltinCall::FloatAbs),
+                "__math_sqrt" => Some(BuiltinCall::FloatSqrt),
+                "__math_floor" => Some(BuiltinCall::FloatFloor),
+                "__math_ceil" => Some(BuiltinCall::FloatCeil),
+                "__math_round" => Some(BuiltinCall::FloatRound),
+                "__parallel_join" => Some(BuiltinCall::ParallelJoin),
+                "__ref_get" => Some(BuiltinCall::RefRead),
+                "__ref_set" => Some(BuiltinCall::RefWrite),
+                _ => None,
+            };
+            if let Some(builtin) = internal_builtin {
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallBuiltin { builtin, args },
+                    span,
+                });
             }
         }
 
-        if name == "parse_int"
-            && let Some(&(fid, _)) = self.exports[&self.std_mod_id].fns.get("parse_int")
+        if matches!(
+            name,
+            "parse_int"
+                | "parse_float"
+                | "to_float"
+                | "abs"
+                | "char_from_code"
+                | "ends_with"
+                | "str_contains"
+                | "index_of"
+                | "replace"
+                | "join_str"
+                | "to_utf8_bytes"
+                | "from_utf8_bytes"
+        ) && let Some(&(fid, _)) = self.exports[&self.std_mod_id].fns.get(name)
         {
             return Ok(HirExpr {
                 kind: HirExprKind::CallFn {
@@ -454,8 +472,24 @@ impl LowerCtx {
                 return Ok(HirExpr {
                     kind: HirExprKind::CallEffect {
                         trait_id: BUILTIN_CONSOLE_TRAIT,
+                        type_args: Vec::new(),
                         alias: None,
                         method: "println".into(),
+                        args,
+                    },
+                    span,
+                });
+            }
+            "eprintln" => {
+                if args.len() != 1 {
+                    return self.err("eprintln の引数は 1 個です", span);
+                }
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallEffect {
+                        trait_id: BUILTIN_STDERR_TRAIT,
+                        type_args: Vec::new(),
+                        alias: None,
+                        method: "eprintln".into(),
                         args,
                     },
                     span,
@@ -475,8 +509,31 @@ impl LowerCtx {
                 return Ok(HirExpr {
                     kind: HirExprKind::CallEffect {
                         trait_id: BUILTIN_CONSOLE_TRAIT,
+                        type_args: Vec::new(),
                         alias: None,
                         method: "println".into(),
+                        args: vec![to_str],
+                    },
+                    span,
+                });
+            }
+            "eput" => {
+                if args.len() != 1 {
+                    return self.err("eput の引数は 1 個です", span);
+                }
+                let to_str = HirExpr {
+                    kind: HirExprKind::CallBuiltin {
+                        builtin: BuiltinCall::ToString,
+                        args,
+                    },
+                    span,
+                };
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallEffect {
+                        trait_id: BUILTIN_STDERR_TRAIT,
+                        type_args: Vec::new(),
+                        alias: None,
+                        method: "eprintln".into(),
                         args: vec![to_str],
                     },
                     span,

@@ -77,6 +77,26 @@ impl<'a> GlobalCtx<'a> {
         out
     }
 
+    fn effect_inst_from_hir_req(
+        &self,
+        trait_id: hibana_hir::TraitId,
+        type_args: &[hibana_hir::HirType],
+    ) -> EffectInst {
+        let mut cargs = Vec::with_capacity(type_args.len());
+        for ta in type_args {
+            if let Some(ct) = self.try_resolve_concrete_canon_ty(ta) {
+                cargs.push(ct);
+            } else {
+                cargs.clear();
+                break;
+            }
+        }
+        EffectInst {
+            trait_id: trait_id.0,
+            type_args: cargs,
+        }
+    }
+
     fn collect_callable_arg_effects(&self, a: &HirExpr) -> BTreeSet<EffectInst> {
         match &a.kind {
             HirExprKind::Lambda { body: lbody, .. } => self.collect_effects_in_block(lbody),
@@ -87,11 +107,11 @@ impl<'a> GlobalCtx<'a> {
                     && let Some(reqs) = &afn.effects
                 {
                     reqs.iter()
-                        .filter_map(|r| match r.item {
-                            HirEffectItem::Trait { trait_id, .. } => Some(EffectInst {
-                                trait_id: trait_id.0,
-                                type_args: Vec::new(),
-                            }),
+                        .filter_map(|r| match &r.item {
+                            HirEffectItem::Trait {
+                                trait_id,
+                                type_args,
+                            } => Some(self.effect_inst_from_hir_req(*trait_id, type_args)),
                             _ => None,
                         })
                         .collect()
@@ -190,6 +210,7 @@ impl<'a> GlobalCtx<'a> {
                 receiver,
                 method,
                 args,
+                ..
             } => {
                 out.extend(self.collect_effects_in_expr(receiver));
                 for a in args {
@@ -206,11 +227,12 @@ impl<'a> GlobalCtx<'a> {
                         && let Some(reqs) = &hfn.effects
                     {
                         for r in reqs {
-                            if let HirEffectItem::Trait { trait_id, .. } = r.item {
-                                out.insert(EffectInst {
-                                    trait_id: trait_id.0,
-                                    type_args: Vec::new(),
-                                });
+                            if let HirEffectItem::Trait {
+                                trait_id,
+                                type_args,
+                            } = &r.item
+                            {
+                                out.insert(self.effect_inst_from_hir_req(*trait_id, type_args));
                             }
                         }
                     }
@@ -254,11 +276,12 @@ impl<'a> GlobalCtx<'a> {
                     && let Some(reqs) = &hfn.effects
                 {
                     for r in reqs {
-                        if let HirEffectItem::Trait { trait_id, .. } = r.item {
-                            out.insert(EffectInst {
-                                trait_id: trait_id.0,
-                                type_args: Vec::new(),
-                            });
+                        if let HirEffectItem::Trait {
+                            trait_id,
+                            type_args,
+                        } = &r.item
+                        {
+                            out.insert(self.effect_inst_from_hir_req(*trait_id, type_args));
                         }
                     }
                 }
@@ -294,14 +317,16 @@ impl<'a> GlobalCtx<'a> {
                     }
                 }
             }
-            HirExprKind::CallEffect { trait_id, args, .. } => {
+            HirExprKind::CallEffect {
+                trait_id,
+                type_args,
+                args,
+                ..
+            } => {
                 for a in args {
                     out.extend(self.collect_effects_in_expr(a));
                 }
-                out.insert(EffectInst {
-                    trait_id: trait_id.0,
-                    type_args: Vec::new(),
-                });
+                out.insert(self.effect_inst_from_hir_req(*trait_id, type_args));
             }
             HirExprKind::CallIndirect { callee, args } => {
                 out.extend(self.collect_effects_in_expr(callee));
@@ -336,7 +361,18 @@ impl<'a> GlobalCtx<'a> {
                     }
                 }
                 let mut body_effs = self.collect_effects_in_block(body);
-                body_effs.retain(|e| !provisions.iter().any(|p| p.trait_id.0 == e.trait_id));
+                body_effs.retain(|e| {
+                    !provisions.iter().any(|p| {
+                        if p.trait_id.0 != e.trait_id {
+                            return false;
+                        }
+                        if p.type_args.is_empty() || e.type_args.is_empty() {
+                            return true;
+                        }
+                        let prov_inst = self.effect_inst_from_hir_req(p.trait_id, &p.type_args);
+                        prov_inst.type_args.is_empty() || prov_inst.type_args == e.type_args
+                    })
+                });
                 out.extend(body_effs);
             }
         }

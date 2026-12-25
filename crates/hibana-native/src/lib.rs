@@ -21,6 +21,8 @@ mod runtime_dtoa;
 mod runtime_io;
 mod runtime_num;
 mod runtime_show;
+mod runtime_v04;
+mod runtime_v04_utf8;
 pub mod verify;
 pub mod x86;
 

@@ -5,11 +5,154 @@ use hibana_core::{IntRep, PhysicalRep};
 use hibana_hir::{EffectParamId, HirEnumId, HirStructId, TypeParamId};
 use std::collections::{BTreeSet, HashMap};
 
-/// トレイト要求インスタンス（例: `Logger`, `Fail<String>`）。
+/// トレイト要求インスタンス（例: `Logger`, `Fail<String>`, `Ask<int>`）。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EffectInst {
     pub trait_id: u32,
-    pub type_args: Vec<MonoTypeKey>,
+    pub type_args: Vec<CanonTy>,
+}
+
+/// 細分化述語をすべて剥がした正規化構造型キー（`EffectOpId` や `EffectInst` の単相化ディスパッチ識別用）。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CanonTy {
+    Unit,
+    Bool,
+    Int,
+    Float,
+    Str,
+    Never,
+    Param(u32),
+    Vec(Box<CanonTy>),
+    Ref(Box<CanonTy>),
+    Struct(u32, Vec<CanonTy>),
+    Enum(u32, Vec<CanonTy>),
+    Fn {
+        params: Vec<CanonTy>,
+        ret: Box<CanonTy>,
+        effects: BTreeSet<EffectInst>,
+        effect_params: BTreeSet<u32>,
+    },
+}
+
+impl CanonTy {
+    pub fn from_ty(ty: &Ty) -> Self {
+        match ty.unrefine() {
+            Ty::Unit => Self::Unit,
+            Ty::Bool => Self::Bool,
+            Ty::Int => Self::Int,
+            Ty::Float => Self::Float,
+            Ty::Str => Self::Str,
+            Ty::Never => Self::Never,
+            Ty::Param(tp) => Self::Param(tp.0),
+            Ty::Vec(inner) => Self::Vec(Box::new(Self::from_ty(inner))),
+            Ty::Ref(inner) => Self::Ref(Box::new(Self::from_ty(inner))),
+            Ty::Struct(sid, args) => Self::Struct(sid.0, args.iter().map(Self::from_ty).collect()),
+            Ty::Enum(eid, args) => Self::Enum(eid.0, args.iter().map(Self::from_ty).collect()),
+            Ty::Fn {
+                params,
+                ret,
+                effects,
+                effect_params,
+            } => Self::Fn {
+                params: params.iter().map(Self::from_ty).collect(),
+                ret: Box::new(Self::from_ty(ret)),
+                effects: effects.clone(),
+                effect_params: effect_params.clone(),
+            },
+            Ty::Refine { .. } => unreachable!(),
+        }
+    }
+
+    pub fn to_ty(&self) -> Ty {
+        match self {
+            Self::Unit => Ty::Unit,
+            Self::Bool => Ty::Bool,
+            Self::Int => Ty::Int,
+            Self::Float => Ty::Float,
+            Self::Str => Ty::Str,
+            Self::Never => Ty::Never,
+            Self::Param(tp) => Ty::Param(TypeParamId(*tp)),
+            Self::Vec(inner) => Ty::Vec(Box::new(inner.to_ty())),
+            Self::Ref(inner) => Ty::Ref(Box::new(inner.to_ty())),
+            Self::Struct(sid, args) => {
+                Ty::Struct(HirStructId(*sid), args.iter().map(Self::to_ty).collect())
+            }
+            Self::Enum(eid, args) => {
+                Ty::Enum(HirEnumId(*eid), args.iter().map(Self::to_ty).collect())
+            }
+            Self::Fn {
+                params,
+                ret,
+                effects,
+                effect_params,
+            } => Ty::Fn {
+                params: params.iter().map(Self::to_ty).collect(),
+                ret: Box::new(ret.to_ty()),
+                effects: effects.clone(),
+                effect_params: effect_params.clone(),
+            },
+        }
+    }
+
+    pub fn canonical_key(&self) -> String {
+        match self {
+            Self::Unit => "unit".into(),
+            Self::Bool => "bool".into(),
+            Self::Int => "int".into(),
+            Self::Float => "float".into(),
+            Self::Str => "String".into(),
+            Self::Never => "never".into(),
+            Self::Param(tp) => format!("T#{tp}"),
+            Self::Vec(inner) => format!("Vec<{}>", inner.canonical_key()),
+            Self::Ref(inner) => format!("Ref<{}>", inner.canonical_key()),
+            Self::Struct(sid, args) => {
+                if args.is_empty() {
+                    format!("S#{sid}")
+                } else {
+                    let ks: Vec<String> = args.iter().map(Self::canonical_key).collect();
+                    format!("S#{sid}<{}>", ks.join(","))
+                }
+            }
+            Self::Enum(eid, args) => {
+                if args.is_empty() {
+                    format!("E#{eid}")
+                } else {
+                    let ks: Vec<String> = args.iter().map(Self::canonical_key).collect();
+                    format!("E#{eid}<{}>", ks.join(","))
+                }
+            }
+            Self::Fn {
+                params,
+                ret,
+                effects,
+                ..
+            } => {
+                let ps: Vec<String> = params.iter().map(Self::canonical_key).collect();
+                if effects.is_empty() {
+                    format!("fn({})->{}", ps.join(","), ret.canonical_key())
+                } else {
+                    let es: Vec<String> = effects
+                        .iter()
+                        .map(|e| {
+                            if e.type_args.is_empty() {
+                                format!("{}", e.trait_id)
+                            } else {
+                                let eks: Vec<String> =
+                                    e.type_args.iter().map(Self::canonical_key).collect();
+                                format!("{}<{}>", e.trait_id, eks.join(","))
+                            }
+                        })
+                        .collect();
+                    format!(
+                        "fn({})->{}[{}]",
+                        ps.join(","),
+                        ret.canonical_key(),
+                        es.join("+")
+                    )
+                }
+            }
+        }
+    }
 }
 
 /// 意味論上の具体型（または単相化前のパラメータ付き型）。
@@ -124,6 +267,10 @@ impl Ty {
             Ty::Refine { base, .. } => base.unrefine(),
             other => other,
         }
+    }
+
+    pub fn deep_unrefine(&self) -> Ty {
+        CanonTy::from_ty(self).to_ty()
     }
 
     pub fn display_name(

@@ -4,11 +4,11 @@ use crate::effects::{collect_free_locals_in_block, collect_mutated_locals_block}
 use crate::mono::{CheckedExpr, FnChecker, LocalEntry};
 use crate::smt::SymTerm;
 use crate::try_fail::{auto_caught_fail_error_ty, wrap_auto_fail_handler};
-use crate::ty::{EffectInst, MonoTypeKey, Ty, collect_type_facts};
+use crate::ty::{CanonTy, EffectInst, Ty, collect_type_facts};
 use hibana_core::{Expr, ExprKind, Param, PhysicalRep};
 use hibana_hir::{
-    BUILTIN_FAIL_TRAIT, HirBlock, HirEnumId, HirExpr, HirExprKind, HirFnId, HirLambdaParam,
-    HirStmt, HirStructId, HirType, TraitId,
+    BUILTIN_FAIL_TRAIT, HirBlock, HirExpr, HirExprKind, HirFnId, HirLambdaParam, HirStmt, HirType,
+    TraitId,
 };
 use hibana_span::{R, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -156,10 +156,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
         let mut inner_allowed = body_effs.clone();
         if let Some(ref err_ty) = explicit_auto_catch {
-            let err_rep = self.g.physical_rep_of_ty(err_ty, &inner_facts)?;
             inner_allowed.insert(EffectInst {
                 trait_id: BUILTIN_FAIL_TRAIT.0,
-                type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                type_args: vec![CanonTy::from_ty(err_ty)],
             });
         }
 
@@ -197,21 +196,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if let Some(caught_err) = auto_caught_fail_error_ty(&final_ret_ty, self.g.hir)
             && recorded_fails
                 .iter()
-                .all(|rf| rf.unrefine() == caught_err.unrefine())
+                .all(|rf| CanonTy::from_ty(rf) == CanonTy::from_ty(&caught_err))
         {
             body_blk =
                 wrap_auto_fail_handler(self.g, body_blk, &final_ret_ty, &final_ret_rep, span)?;
-            let caught_rep = self.g.physical_rep_of_ty(&caught_err, &self.facts)?;
-            let caught_key = MonoTypeKey::from_ty_and_rep(&caught_err, &caught_rep);
+            let caught_key = CanonTy::from_ty(&caught_err);
             body_effs.retain(|e| {
                 !(e.trait_id == BUILTIN_FAIL_TRAIT.0 && e.type_args == [caught_key.clone()])
             });
         } else {
             for rf in &recorded_fails {
-                let err_rep = self.g.physical_rep_of_ty(rf, &self.facts)?;
                 body_effs.insert(EffectInst {
                     trait_id: BUILTIN_FAIL_TRAIT.0,
-                    type_args: vec![MonoTypeKey::from_ty_and_rep(rf, &err_rep)],
+                    type_args: vec![CanonTy::from_ty(rf)],
                 });
             }
         }
@@ -346,34 +343,6 @@ pub(crate) fn find_effect_call_arg_expr_in_expr(
             }
         }
         _ => None,
-    }
-}
-
-pub(crate) fn recover_ty_from_mono_key(mk: &MonoTypeKey) -> Option<Ty> {
-    match mk {
-        MonoTypeKey::Unit => Some(Ty::Unit),
-        MonoTypeKey::Bool => Some(Ty::Bool),
-        MonoTypeKey::Int(_) => Some(Ty::Int),
-        MonoTypeKey::Float => Some(Ty::Float),
-        MonoTypeKey::Str => Some(Ty::Str),
-        MonoTypeKey::Never => Some(Ty::Never),
-        MonoTypeKey::Vec(inner) => Some(Ty::Vec(Box::new(recover_ty_from_mono_key(inner)?))),
-        MonoTypeKey::Ref(inner) => Some(Ty::Ref(Box::new(recover_ty_from_mono_key(inner)?))),
-        MonoTypeKey::Struct(sid, args) => {
-            let mut rargs = Vec::with_capacity(args.len());
-            for a in args {
-                rargs.push(recover_ty_from_mono_key(a)?);
-            }
-            Some(Ty::Struct(HirStructId(*sid), rargs))
-        }
-        MonoTypeKey::Enum(eid, args) => {
-            let mut rargs = Vec::with_capacity(args.len());
-            for a in args {
-                rargs.push(recover_ty_from_mono_key(a)?);
-            }
-            Some(Ty::Enum(HirEnumId(*eid), rargs))
-        }
-        MonoTypeKey::Fn { .. } => None,
     }
 }
 

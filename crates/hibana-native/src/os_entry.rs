@@ -54,6 +54,22 @@ pub struct RuntimeSyms {
     pub rt_fs_read_text: SymId,
     pub rt_fs_write_text: SymId,
     pub rt_fs_write_bytes: SymId,
+    pub os_file_exists: SymId,
+    pub os_get_env_block: SymId,
+    pub os_free_env_block: SymId,
+    pub rt_eprintln: SymId,
+    pub rt_f64_ceil: SymId,
+    pub rt_f64_round: SymId,
+    pub rt_str_ends_with: SymId,
+    pub rt_str_contains: SymId,
+    pub rt_str_index_of: SymId,
+    pub rt_char_from_code: SymId,
+    pub rt_str_to_utf8_bytes: SymId,
+    pub rt_str_from_utf8_bytes: SymId,
+    pub rt_parse_float: SymId,
+    pub rt_env_var: SymId,
+    pub rt_fs_read_bytes: SymId,
+    pub rt_fs_exists: SymId,
     pub first_user_sym: u32,
 }
 
@@ -114,7 +130,23 @@ impl RuntimeSyms {
             rt_fs_read_text: SymId(45),
             rt_fs_write_text: SymId(46),
             rt_fs_write_bytes: SymId(47),
-            first_user_sym: 48,
+            os_file_exists: SymId(48),
+            os_get_env_block: SymId(49),
+            os_free_env_block: SymId(50),
+            rt_eprintln: SymId(51),
+            rt_f64_ceil: SymId(52),
+            rt_f64_round: SymId(53),
+            rt_str_ends_with: SymId(54),
+            rt_str_contains: SymId(55),
+            rt_str_index_of: SymId(56),
+            rt_char_from_code: SymId(57),
+            rt_str_to_utf8_bytes: SymId(58),
+            rt_str_from_utf8_bytes: SymId(59),
+            rt_parse_float: SymId(60),
+            rt_env_var: SymId(61),
+            rt_fs_read_bytes: SymId(62),
+            rt_fs_exists: SymId(63),
+            first_user_sym: 64,
         }
     }
 }
@@ -134,11 +166,18 @@ pub fn emit_os_primitives(code: &mut CodeBuf, target: TargetOs, syms: &RuntimeSy
 }
 
 fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
-    // 1. _start: カーネルスタック先頭 [rsp]=argc, rsp+8=argv を .data に退避してから 16B 整合
+    // 1. _start: カーネルスタック先頭 [rsp]=argc, rsp+8=argv, rsp+16+argc*8=envp を .data に退避してから 16B 整合
     code.load_u64(Gpr::Rax, Gpr::Rsp, 0);
     code.lea_mem(Gpr::Rcx, Gpr::Rsp, 8);
     code.store_rip_u64(RelocTarget::Data(GlobalSlot::LinuxArgc.offset()), Gpr::Rax);
     code.store_rip_u64(RelocTarget::Data(GlobalSlot::LinuxArgv.offset()), Gpr::Rcx);
+    code.mov_rr(Gpr::Rdx, Gpr::Rax);
+    code.add_rr(Gpr::Rdx, Gpr::Rdx);
+    code.add_rr(Gpr::Rdx, Gpr::Rdx);
+    code.add_rr(Gpr::Rdx, Gpr::Rdx);
+    code.add_rr(Gpr::Rdx, Gpr::Rcx);
+    code.add_imm32(Gpr::Rdx, 8);
+    code.store_rip_u64(RelocTarget::Data(GlobalSlot::LinuxEnvp.offset()), Gpr::Rdx);
     code.and_imm8(Gpr::Rsp, -16);
     code.mov_imm64(Gpr::Rbp, 0);
     code.call_sym(syms.entry_wrapper);
@@ -250,6 +289,30 @@ fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.define_sym(syms.os_close_fd);
     code.mov_imm64(Gpr::Rax, 3); // SYS_close
     code.syscall();
+    code.mov_imm64(Gpr::Rax, 0);
+    code.ret();
+
+    // 12. os_file_exists(cstr_ptr: rdi) -> 1 or 0
+    code.align16();
+    code.define_sym(syms.os_file_exists);
+    code.mov_rr(Gpr::Rsi, Gpr::Rdi); // pathname
+    code.mov_imm64(Gpr::Rdi, -100); // AT_FDCWD
+    code.mov_imm64(Gpr::Rdx, 0); // F_OK
+    code.mov_imm64(Gpr::Rax, 269); // SYS_faccessat
+    code.syscall();
+    code.test_rr(Gpr::Rax, Gpr::Rax);
+    code.setcc_u64(Cc::E, Gpr::Rax);
+    code.ret();
+
+    // 13. os_get_env_block() -> 0 (Linux は GlobalSlot::LinuxEnvp を使用)
+    code.align16();
+    code.define_sym(syms.os_get_env_block);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.ret();
+
+    // 14. os_free_env_block(ptr: rdi) -> 0
+    code.align16();
+    code.define_sym(syms.os_free_env_block);
     code.mov_imm64(Gpr::Rax, 0);
     code.ret();
 }
@@ -457,6 +520,35 @@ fn emit_windows_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.define_sym(syms.os_close_fd);
     code.sub_imm32(Gpr::Rsp, 0x28);
     code.call_win_iat(WinImport::CloseHandle);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.add_imm32(Gpr::Rsp, 0x28);
+    code.ret();
+
+    // 12. os_file_exists(cstr_ptr: rcx) -> 1 or 0 (GetFileAttributesA != INVALID_FILE_ATTRIBUTES)
+    code.align16();
+    code.define_sym(syms.os_file_exists);
+    code.sub_imm32(Gpr::Rsp, 0x28);
+    code.call_win_iat(WinImport::GetFileAttributesA);
+    code.mov_imm64(Gpr::Rcx, 0xFFFF_FFFF);
+    code.and_rr(Gpr::Rax, Gpr::Rcx);
+    code.cmp_rr(Gpr::Rax, Gpr::Rcx);
+    code.setcc_u64(Cc::Ne, Gpr::Rax);
+    code.add_imm32(Gpr::Rsp, 0x28);
+    code.ret();
+
+    // 13. os_get_env_block() -> ptr (GetEnvironmentStringsA)
+    code.align16();
+    code.define_sym(syms.os_get_env_block);
+    code.sub_imm32(Gpr::Rsp, 0x28);
+    code.call_win_iat(WinImport::GetEnvironmentStringsA);
+    code.add_imm32(Gpr::Rsp, 0x28);
+    code.ret();
+
+    // 14. os_free_env_block(ptr: rcx) -> 0 (FreeEnvironmentStringsA)
+    code.align16();
+    code.define_sym(syms.os_free_env_block);
+    code.sub_imm32(Gpr::Rsp, 0x28);
+    code.call_win_iat(WinImport::FreeEnvironmentStringsA);
     code.mov_imm64(Gpr::Rax, 0);
     code.add_imm32(Gpr::Rsp, 0x28);
     code.ret();

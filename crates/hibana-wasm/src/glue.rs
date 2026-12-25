@@ -194,18 +194,24 @@ function $encodeVal(val, schema, getMem, alloc) {{
     const elemSchema = schema.vec;
     const stride = elemSchema === "u8" ? 1 : ((elemSchema === "int" || elemSchema === "float") ? 8 : 4);
     const encoded = val.map((el) => $encodeVal(el, elemSchema, getMem, alloc));
-    const ptr = alloc(8 + val.length * stride);
+    const nbuf = alloc(8 + val.length * stride);
+    const hdr = alloc(16);
     const dv = new DataView(getMem().buffer);
-    dv.setUint32(ptr, val.length, true);
+    dv.setUint32(nbuf, val.length, true);
+    dv.setUint32(nbuf + 4, 0, true);
+    dv.setUint32(hdr, val.length, true);
+    dv.setUint32(hdr + 4, val.length, true);
+    dv.setUint32(hdr + 8, nbuf, true);
+    dv.setUint32(hdr + 12, 0, true);
     for (let i = 0; i < encoded.length; i++) {{
-      const off = ptr + 8 + i * stride;
+      const off = nbuf + 8 + i * stride;
       if (elemSchema === "u8") dv.setUint8(off, Number(encoded[i]));
       else if (elemSchema === "i32") dv.setInt32(off, Number(encoded[i]), true);
       else if (elemSchema === "int") dv.setBigInt64(off, BigInt(encoded[i]), true);
       else if (elemSchema === "float") dv.setFloat64(off, encoded[i], true);
       else dv.setInt32(off, Number(encoded[i]), true);
     }}
-    return ptr;
+    return hdr;
   }}
   if (schema && typeof schema === "object" && "fields" in schema) {{
     if (val === null || typeof val !== "object" || Array.isArray(val)) throw new TypeError("オブジェクトが必要");
@@ -248,10 +254,11 @@ function $decodeVal(raw, schema, mem) {{
   if (schema && typeof schema === "object" && "vec" in schema) {{
     const elemSchema = schema.vec;
     const len = dv.getUint32(raw, true);
+    const bufPtr = dv.getUint32(raw + 8, true);
     const stride = elemSchema === "u8" ? 1 : ((elemSchema === "int" || elemSchema === "float") ? 8 : 4);
     const out = [];
     for (let i = 0; i < len; i++) {{
-      const off = raw + 8 + i * stride;
+      const off = bufPtr + 8 + i * stride;
       if (elemSchema === "u8") out.push(dv.getUint8(off));
       else if (elemSchema === "i32") out.push(dv.getInt32(off, true));
       else if (elemSchema === "int") out.push($bigToSafeNum(dv.getBigInt64(off, true)));

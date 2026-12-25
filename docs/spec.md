@@ -1,6 +1,6 @@
-# hibana v0.3 言語仕様書
+# hibana v0.4 言語仕様書
 
-本書は `hibana v0.3` の言語仕様を定める。`hibana v0.3` は外部サードパーティ依存ゼロの純 Rust 一方通行パイプライン `Source -> Surface AST (衛生マクロ展開) -> HIR -> Check/純Rust制約ソルバ/単相化 -> Typed Core IR (1-Walk Quick 最適化 + IR 自己検算) -> Backends (Eval / JS 色なし非同期 / WASM / Native x86-64 ELF64 & PE32+)` を正本とする静的型付き言語である。
+本書は `hibana v0.4` の言語仕様を定める。`hibana v0.4` は外部サードパーティ依存ゼロの純 Rust 一方通行パイプライン `Source -> Surface AST (衛生マクロ展開) -> HIR -> Check/純Rust制約ソルバ/単相化 -> Typed Core IR (1-Walk Quick 最適化 + IR 自己検算) -> Backends (Eval / JS 色なし非同期 / WASM / Native x86-64 ELF64 & PE32+)` を正本とする静的型付き言語である。
 
 ## 1. 字句と基本構文
 
@@ -10,13 +10,14 @@
   - `unit`: `()`
   - `bool`: `true`, `false`
   - `int`: 64bit 符号付き整数（`-9223372036854775808` 〜 `9223372036854775807`）
-  - `float`: IEEE 754 倍精度浮動小数点数（`1.5`, `1e-3` 等。非有限値および `0.0` 除算は実行時エラー）
+  - `float`: IEEE 754 倍精度浮動小数点数（`1.5`, `1e-3`, `2.5e+4`, `1_000e-2` 等。非有限値および `0.0` 除算は実行時エラー）
   - `String`: シングルクォート `'...'`（`\n`, `\r`, `\t`, `\\`, `\'`, `\0` エスケープ）、および式埋め込みテンプレート文字列 `` `hello {expr}` ``（ダブルクォート `"..."` は廃止）
-  - `Vec<T>`: `[e1, e2, ...]`（値意味論の不変配列）
+  - `Vec<T>`: `[e1, e2, ...]`（値意味論の不変配列。Tail-Claim 容量管理により単一進行の `xs = xs.push(x)` は全バックエンドで償却 $O(1)$）
+- **代入と複合代入**: `let mut` 局所変数に対して `=` および `+=`, `-=`, `*=`, `/=`, `%=`（`x = x op (expr)` への脱糖、細分化型の無効化・再証明と連動）を使用できる。
 - **UFCS（Uniform Function Call Syntax）**:
-  - `x.f(a, b)` と `f(x, a, b)` は組込関数（`len`, `push`, `set_at`, `split`, `slice`, `starts_with`, `chars`, `code`, `parse_int`, `sqrt`, `floor`, `to_string`, `put`, `println`, `Ref` の `get`/`set`）、型関連関数 `Owner::f(x, ...)`、`trait` メソッド、および呼び出し元モジュールで可視な自由関数にわたって統一的に解決される。
+  - `x.f(a, b)`（および型引数付き `x.f<T>(a)` / `x.f::<T>(a)`）と `f(x, a, b)` は組込関数（`len`, `push`, `set_at`, `split`, `slice`, `starts_with`, `ends_with`, `contains` / `str_contains`, `index_of`, `chars`, `code`, `char_from_code`, `to_utf8_bytes`, `from_utf8_bytes`, `to_float`, `parse_int`, `parse_float`, `abs_float`, `sqrt`, `floor`, `ceil`, `round`, `to_string`, `put`, `println`, `eput`, `eprintln`, `Ref` の `get`/`set`）、型関連関数 `Owner::f(x, ...)`、`trait` メソッド、呼び出し元モジュールで可視な自由関数、および構造体の関数型フィールド `s.cb(a)` にわたって統一的に解決される。
 - **演算子優先順位（強い順）**:
-  1. 後置 `.field`, `.0`, `.method(...)`, `[index]`, `(...)`, `?`, `? { ... }`
+  1. 後置 `.field`, `.0`, `.method(...)`, `.method<T>(...)`, `[index]`, `(...)`, `?`, `? { ... }`（`.` と同様に改行先頭の `?` チェーン継続も可）
   2. 右結合べき乗 `**`（単項 `-` より強く結合するため `-2 ** 2 == -(2 ** 2) == -4`、`2 ** 3 ** 2 == 512`）
   3. 単項 `-`, `!`
   4. `*`, `/`, `%`
@@ -46,7 +47,7 @@
 ## 4. 制御構文・ブレースラムダ・可変参照 `Ref<T>`
 
 - **分岐とループ**: `if cond { ... } else { ... }`、`while cond { ... }`、`for i in a..b { ... }`、`for x in xs { ... }`、`break`、`continue`、`return`。
-- **ブレースラムダ**: `{ x -> x + 1 }`、`{ a: int, b: int -> a + b }`、0 引数 `{ -> expr }`（式の `fn(...)` は廃止）。外側のローカル変数はクロージャ生成時点の**不変値キャプチャ**であり、外側の `let mut` 変数に対するクロージャ内からの再代入はコンパイル時に拒否される。
+- **ブレースラムダ**: `{ x -> x + 1 }`、`{ a: int, b: int -> a + b }`、0 引数 `{ -> expr }`（式の `fn(...)` は廃止）。ローカル変数に束縛した引数型省略ラムダ（`let f = { s -> ... }; xs.map(f)`）は同一ブロック内の利用箇所の期待型から推論される。外側のローカル変数はクロージャ生成時点の**不変値キャプチャ**であり、外側の `let mut` 変数に対するクロージャ内からの再代入はコンパイル時に拒否される。
 - **可変参照 `Ref<T>`**: `Ref::new(v)`、`r.get()`（または `Ref::get(r)`）、`r.set(v)`（または `Ref::set(r, v)`）、`r.update({ x -> ... })`、`r1 == r2`（セル同一性比較）。細分化型の健全性を保つため、`Ref<T>` は型引数 `T` に関して**厳密に不変（invariant）**である。
 
 ## 5. `trait` と `capability` の分離・`Fail<E>` 統合エラー処理・色なし非同期
@@ -54,8 +55,8 @@
 - **`trait` / `impl`（データ型インターフェース）**:
   - `self` 第 1 引数メソッド、既定実装、親トレイト制約（`trait Ord: Eq`）、条件付き実装（`impl<A: Eq> Eq for Vec<A>`）、ジェネリック型境界（`<T: Eq + Ord>`）を提供する。`with` 節や `with ... in` ハンドラには使用できない。
 - **`capability` と `with ... in { ... }`（代数的効果）**:
-  - `[pub] capability Name[<T...>] { fn op(p: T, ...) [-> Ret] [with ...] ... }` によって `self` を持たない効果操作群を宣言する（`impl` や `<T: Bound>` には使用できない）。
-  - 呼び出しは常に `Cap::op(args...)` と書く（組込 `put(v)` / `v.put()` / `println(s)` / `s.println()` のみプレリュード糖衣として `Console::println` に降下する）。
+  - `[pub] capability Name[<T...>] { fn op(p: T, ...) [-> Ret] [with ...] ... }` によって `self` を持たない効果操作群を宣言する（`impl` や `<T: Bound>` には使用できない）。ジェネリック `capability`（`Fail<E>` や `Ask<T>` 等）の実行時ディスパッチ識別子 `EffectOpId` は細分化述語を除いた具体構造型ごとに単相化分離され（例: `Fail<int>::fail` と `Fail<String>::fail`）、異種型引数ハンドラ間の誤捕捉は発生しない。
+  - 呼び出しは `Cap::op(args...)`（複数具体型が同時にスコープにある場合は `Cap::op<T>(args...)` または期待型で一意解決）と書く（組込 `put`/`println` は `Console::println`、`eput`/`eprintln` は `Stderr::eprintln` に降下する）。
   - 関数は `fn f() -> int with Logger, Fail<String>`（要求多相は `<R: Capability>`）で要求を宣言する。非公開関数は `with` 省略時に自動推論され、`pub fn` / `pub trait` / `pub capability` は `with`（要求なしは `with {}`）の明示を必須とする。
   - ハンドラ提供は `with Cap1 { op1(a) -> expr, op2(b) -> { ... } }, Cap2 { op() -> val } in { body }` と書き、全操作の網羅が静的に検査される。操作アーム内の `exit expr` は `with ... in` 式全体から値 `expr` で即座に脱出する。
 - **`Result` / `Option` と `Fail<E>` の統合（`?` / `? { ... }` / `try { ... }`）**:
@@ -73,11 +74,11 @@
 
 ## 7. 標準ライブラリ・組込テスト・CLI
 
-- **`std`**: `Option<A>`, `Result<A, E>`, `Pair<A, B>`, `Eq`, `Ord`, `Display`, `Option::unwrap`, `Result::unwrap`, `unwrap_or`, `Ref::update`, `parse_int`, `max`, `min`, `contains`, `assert`, `assert_eq`, `map`, `filter`, `fold`, `find`, `some`, `every`, `range`, `sum`, `concat`, `reverse`, `get`, `first`, `last`, `trim`, `join`。
-- **`std::math`**: `sqrt(x: float) -> float`, `floor(x: float) -> int`。
+- **`std` / `std::collections`**: `Option<A>` (`is_some`, `is_none`, `unwrap`, `unwrap_or`), `Result<A, E>` (`is_ok`, `is_err`, `unwrap`, `unwrap_or`), `Pair<A, B>`, `Map<K, V>` (`empty`, `len`, `is_empty`, `get`, `contains_key`, `insert`, `remove`, `keys`, `values`, `entries`, `from_entries`), `Set<K>` (`empty`, `len`, `is_empty`, `contains`, `insert`, `remove`, `values`, `to_vec`, `from_vec`), `Eq`, `Ord` (`int`, `float`, `String`, `bool`), `Display`, `Ref::update`, `to_float`, `parse_int`, `parse_float`, `abs`, `char_from_code`, `ends_with`, `str_contains`, `index_of`, `replace`, `join_str`, `to_utf8_bytes`, `from_utf8_bytes`, `max`, `min`, `contains`, `assert`, `assert_eq`, `map`, `filter`, `fold`, `find`, `some`, `every`, `range`, `sum`, `concat`, `reverse`, `get`, `first`, `last`, `trim`, `join`。
+- **`std::math`**: `abs_float(x: float) -> float`, `sqrt(x: float) -> float`, `floor(x: float) -> int`, `ceil(x: float) -> int`, `round(x: float) -> int`。
 - **`std::env` / `std::fs`**:
-  - `pub capability Env { fn args() -> Vec<String> with {} }`
-  - `pub capability Fs { fn read_text(path: String) -> Result<String, String> with {}; fn write_text(path: String, text: String) -> Result<unit, String> with {}; fn write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String> with {} }`
+  - `pub capability Env { fn args() -> Vec<String> with {}; fn var(name: String) -> Option<String> with {}; fn exit(code: int) -> never with {} }`
+  - `pub capability Fs { fn exists(path: String) -> bool with {}; fn read_text(path: String) -> Result<String, String> with {}; fn read_bytes(path: String) -> Result<Vec<Byte>, String> with {}; fn write_text(path: String, text: String) -> Result<unit, String> with {}; fn write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String> with {} }`
 - **`std::build`**:
   - `Byte`, `pub capability Build { fn compile(path: String, target: String) -> Vec<Byte> with {}; fn compile_wasm(path: String, exports: Vec<String>) -> Pair<Vec<Byte>, String> with {}; fn write_executable(path: String, bytes: Vec<int>) with {} }`
 - **CLI**: `hibana <file.hb> [args...]`, `hibana check <files...>`, `hibana build <file.hb> [-t <js|wasm|native|linux-x64|windows-x64>] [--exports <fns>] [-o <out|->]`, `hibana test <files...>`, `hibana fmt <files...>`, `hibana instruction [topic...]`.

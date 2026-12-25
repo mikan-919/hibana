@@ -53,6 +53,9 @@ pub struct RodataPool {
     pub msg_no_arm: u32,
     pub msg_unhandled_op: u32,
     pub msg_parse_int_err: u32,
+    pub msg_parse_float_err: u32,
+    pub msg_bad_scalar: u32,
+    pub msg_bad_utf8: u32,
     pub msg_neg_sleep: u32,
     pub msg_oom: u32,
     pub msg_io_read: u32,
@@ -111,6 +114,9 @@ impl RodataPool {
             msg_no_arm: 0,
             msg_unhandled_op: 0,
             msg_parse_int_err: 0,
+            msg_parse_float_err: 0,
+            msg_bad_scalar: 0,
+            msg_bad_utf8: 0,
             msg_neg_sleep: 0,
             msg_oom: 0,
             msg_io_read: 0,
@@ -149,6 +155,9 @@ impl RodataPool {
         pool.msg_no_arm = pool.intern_str("一致する match の腕がありません");
         pool.msg_unhandled_op = pool.intern_str("未提供の要求操作");
         pool.msg_parse_int_err = pool.intern_str("整数として読めない");
+        pool.msg_parse_float_err = pool.intern_str("小数として読めない");
+        pool.msg_bad_scalar = pool.intern_str("不正な Unicode スカラ値");
+        pool.msg_bad_utf8 = pool.intern_str("不正な UTF-8 バイト列");
         pool.msg_neg_sleep = pool.intern_str("sleep_ms の待機時間は 0 以上が必要です");
         pool.msg_oom = pool.intern_str("メモリ確保に失敗した");
         pool.msg_io_read = pool.intern_str("ファイルを読めません");

@@ -17,24 +17,42 @@ use std -> { Result }
 
 pub capability Fs {
     fn write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String> with {}
+    fn read_bytes(path: String) -> Result<Vec<int[b -> 0 <= b && b <= 255]>, String> with {}
     fn read_text(path: String) -> Result<String, String> with {}
     fn write_text(path: String, text: String) -> Result<unit, String> with {}
+    fn exists(path: String) -> bool with {}
 }
 "#;
 
 pub const STD_ENV_SOURCE: &str = r#"
+use std -> { Option }
+
 pub capability Env {
     fn args() -> Vec<String> with {}
+    fn var(name: String) -> Option<String> with {}
+    fn exit(code: int) -> never with {}
 }
 "#;
 
 pub const STD_MATH_SOURCE: &str = r#"
+pub fn abs_float(x: float) -> float with {} {
+    __math_abs_float(x)
+}
+
 pub fn sqrt(x: float) -> float with {} {
     __math_sqrt(x)
 }
 
 pub fn floor(x: float) -> int with {} {
     __math_floor(x)
+}
+
+pub fn ceil(x: float) -> int with {} {
+    __math_ceil(x)
+}
+
+pub fn round(x: float) -> int with {} {
+    __math_round(x)
 }
 "#;
 
@@ -94,12 +112,20 @@ impl Eq for String {
     fn eq(self, other: String) -> bool { self == other }
 }
 
+impl Ord for String {
+    fn lt(self, other: String) -> bool { self < other }
+}
+
 impl Display for String {
     fn to_string(self) -> String { self }
 }
 
 impl Eq for bool {
     fn eq(self, other: bool) -> bool { self == other }
+}
+
+impl Ord for bool {
+    fn lt(self, other: bool) -> bool { !self && other }
 }
 
 impl Display for bool {
@@ -198,8 +224,92 @@ pub fn Ref::update<A, R: Capability>(cell: Ref<A>, f: (A) -> A with R) with R {
     __ref_set(cell, next)
 }
 
+pub fn to_float(n: int) -> float with {} {
+    __int_to_float(n)
+}
+
 pub fn parse_int(s: String) -> Result<int, String> with {} {
     __parse_int(s)
+}
+
+pub fn parse_float(s: String) -> Result<float, String> with {} {
+    __parse_float(s)
+}
+
+pub fn abs(n: int) -> int[r -> r >= 0] with {} {
+    if n < 0 {
+        if n == -9223372036854775807 - 1 {
+            panic('オーバーフロー')
+        } else {
+            -n
+        }
+    } else {
+        n
+    }
+}
+
+pub fn char_from_code(cp: int) -> Result<String, String> with {} {
+    __char_from_code(cp)
+}
+
+pub fn ends_with(s: String, suffix: String) -> bool with {} {
+    __str_ends_with(s, suffix)
+}
+
+pub fn str_contains(s: String, needle: String) -> bool with {} {
+    __str_contains(s, needle)
+}
+
+pub fn index_of(s: String, needle: String) -> Option<int[i -> i >= 0]> with {} {
+    __str_index_of(s, needle)
+}
+
+pub fn replace(s: String, from: String, to: String) -> String with {} {
+    if len(from) == 0 {
+        let cs = chars(s)
+        let mut out = to
+        for c in cs {
+            out = out + c + to
+        }
+        return out
+    }
+    let parts = split(s, from)
+    join_str(parts, to)
+}
+
+pub fn join_str(xs: Vec<String>, sep: String) -> String with {} {
+    let mut out = ''
+    let mut i: int[k -> k >= 0] = 0
+    while i < len(xs) {
+        if i > 0 {
+            out = out + sep
+        }
+        out = out + xs[i]
+        i = i + 1
+    }
+    out
+}
+
+pub fn to_utf8_bytes(s: String) -> Vec<int[b -> 0 <= b && b <= 255]> with {} {
+    __to_utf8_bytes(s)
+}
+
+pub fn from_utf8_bytes(bytes: Vec<int>) -> Result<String, String> with {} {
+    __from_utf8_bytes(bytes)
+}
+
+pub fn Option::is_some<A>(o: Option<A>) -> bool with {} {
+    match o {
+        Some(_) -> true,
+        None -> false,
+    }
+}
+
+pub fn Option::is_none<A>(o: Option<A>) -> bool with {} {
+    match o {
+        Some(_) -> false,
+        None -> true,
+    }
 }
 
 pub fn Option::unwrap<A>(o: Option<A>) -> A with {} {
@@ -209,10 +319,38 @@ pub fn Option::unwrap<A>(o: Option<A>) -> A with {} {
     }
 }
 
+pub fn Option::unwrap_or<A>(o: Option<A>, default_val: A) -> A with {} {
+    match o {
+        Some(x) -> x,
+        None -> default_val,
+    }
+}
+
+pub fn Result::is_ok<A, E>(r: Result<A, E>) -> bool with {} {
+    match r {
+        Ok(_) -> true,
+        Err(_) -> false,
+    }
+}
+
+pub fn Result::is_err<A, E>(r: Result<A, E>) -> bool with {} {
+    match r {
+        Ok(_) -> false,
+        Err(_) -> true,
+    }
+}
+
 pub fn Result::unwrap<A, E: Display>(r: Result<A, E>) -> A with {} {
     match r {
         Ok(x) -> x,
         Err(e) -> panic('Err を unwrap した: ' + e.to_string()),
+    }
+}
+
+pub fn Result::unwrap_or<A, E>(r: Result<A, E>, default_val: A) -> A with {} {
+    match r {
+        Ok(x) -> x,
+        Err(_) -> default_val,
     }
 }
 

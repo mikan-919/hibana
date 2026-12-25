@@ -282,9 +282,17 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
             | ExprKind::ToString(x)
             | ExprKind::StrChars(x)
             | ExprKind::StrCode(x)
+            | ExprKind::StrCharFromCode { code: x, .. }
             | ExprKind::StrParseInt { s: x, .. }
+            | ExprKind::StrParseFloat { s: x, .. }
+            | ExprKind::StrToUtf8Bytes(x)
+            | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
+            | ExprKind::IntToFloat(x)
+            | ExprKind::FloatAbs(x)
             | ExprKind::FloatSqrt(x)
             | ExprKind::FloatFloor(x)
+            | ExprKind::FloatCeil(x)
+            | ExprKind::FloatRound(x)
             | ExprKind::RefNew(x)
             | ExprKind::RefGet(x)
             | ExprKind::VecLen(x)
@@ -308,6 +316,11 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
             | ExprKind::StrConcat(a, b)
             | ExprKind::StrSplit { s: a, sep: b }
             | ExprKind::StrStartsWith { s: a, prefix: b }
+            | ExprKind::StrEndsWith { s: a, suffix: b }
+            | ExprKind::StrContains { s: a, needle: b }
+            | ExprKind::StrIndexOf {
+                s: a, needle: b, ..
+            }
             | ExprKind::RefSet { cell: a, value: b }
             | ExprKind::VecGet { vec: a, index: b }
             | ExprKind::VecPush { vec: a, elem: b } => {

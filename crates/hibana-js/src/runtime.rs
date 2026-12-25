@@ -7,6 +7,8 @@ const $I53_MIN = -9007199254740991;
 const $I53_MAX = 9007199254740991;
 const $I32_MIN = -2147483648;
 const $I32_MAX = 2147483647;
+const $UTF8_ENC = new TextEncoder();
+const $UTF8_DEC = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class $RuntimeError extends Error {
   constructor(msg, line) {
@@ -20,6 +22,17 @@ class $Exit {
     this.id = id;
     this.val = val;
   }
+}
+
+class $Vec {
+  constructor(b, l) {
+    this.b = b;
+    this.length = l;
+  }
+}
+
+function $vasarr(v) {
+  return v instanceof $Vec ? v.b.slice(0, v.length) : v;
 }
 
 function $fail(msg, line) {
@@ -112,6 +125,10 @@ function $frem(a, b, line) {
   return $fchk(a % b, line);
 }
 
+function $fabs(x) {
+  return x === 0 ? 0 : Math.abs(x);
+}
+
 function $fsqrt(x, line) {
   if (x < 0) $fail("sqrt の引数が負", line);
   return $fchk(Math.sqrt(x), line);
@@ -122,7 +139,27 @@ function $ffloorBig(x, line) {
   if (!Number.isFinite(f) || f < -9223372036854775808 || f >= 9223372036854775808) {
     $fail("オーバーフロー", line);
   }
-  return BigInt(f);
+  return BigInt(f === 0 ? 0 : f);
+}
+
+function $fceilBig(x, line) {
+  const c = Math.ceil(x);
+  if (!Number.isFinite(c) || c < -9223372036854775808 || c >= 9223372036854775808) {
+    $fail("オーバーフロー", line);
+  }
+  return BigInt(c === 0 ? 0 : c);
+}
+
+function $froundBig(x, line) {
+  if (!Number.isFinite(x)) $fail("オーバーフロー", line);
+  const ax = Math.abs(x);
+  const fl = Math.floor(ax);
+  const mag = (ax - fl >= 0.5) ? (fl + 1) : fl;
+  const r = x < 0 ? -mag : mag;
+  if (r < -9223372036854775808 || r >= 9223372036854775808) {
+    $fail("オーバーフロー", line);
+  }
+  return BigInt(r === 0 ? 0 : r);
 }
 
 function $split(s, sep) {
@@ -138,10 +175,30 @@ function $slice(s, i, j, line) {
   return cs.slice(Number(bi), Number(bj)).join("");
 }
 
+function $indexOfOpt(s, needle) {
+  const pos = s.indexOf(needle);
+  if (pos < 0) return { $t: 0, f: [] };
+  let cp = 0n;
+  for (let i = 0; i < pos; ) {
+    const c = s.charCodeAt(i);
+    i += (c >= 0xd800 && c <= 0xdbff && i + 1 < pos && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) ? 2 : 1;
+    cp += 1n;
+  }
+  return { $t: 1, f: [cp] };
+}
+
 function $strCode(s, asBig) {
   if (s.length === 0) return asBig ? -1n : -1;
   const cp = s.codePointAt(0);
   return asBig ? BigInt(cp) : cp;
+}
+
+function $charFromCodeRes(cp) {
+  const b = BigInt(cp);
+  if (b < 0n || b > 0x10ffffn || (b >= 0xd800n && b <= 0xdfffn)) {
+    return { $t: 1, f: ["不正な Unicode スカラ値"] };
+  }
+  return { $t: 0, f: [String.fromCodePoint(Number(b))] };
 }
 
 function $parseIntRes(s) {
@@ -159,13 +216,84 @@ function $parseIntRes(s) {
   return { $t: 0, f: [n === 0n ? 0n : n] };
 }
 
+function $parseFloatRes(s) {
+  if (typeof s !== "string" || !/^[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/.test(s)) {
+    return { $t: 1, f: ["小数として読めない"] };
+  }
+  const v = Number(s);
+  if (!Number.isFinite(v)) {
+    return { $t: 1, f: ["小数として読めない"] };
+  }
+  return { $t: 0, f: [v] };
+}
+
+function $toUtf8Bytes(s) {
+  return $UTF8_ENC.encode(s);
+}
+
+function $fromUtf8BytesRes(bytes) {
+  let u8;
+  if (bytes instanceof Uint8Array) {
+    u8 = bytes;
+  } else {
+    const len = bytes.length;
+    const vb = bytes instanceof $Vec ? bytes.b : bytes;
+    u8 = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      const el = vb[i];
+      if (typeof el === "bigint") {
+        if (el < 0n || el > 255n) return { $t: 1, f: ["不正な UTF-8 バイト列"] };
+        u8[i] = Number(el);
+      } else {
+        if (!Number.isInteger(el) || el < 0 || el > 255) return { $t: 1, f: ["不正な UTF-8 バイト列"] };
+        u8[i] = el;
+      }
+    }
+  }
+  try {
+    return { $t: 0, f: [$UTF8_DEC.decode(u8)] };
+  } catch (_) {
+    return { $t: 1, f: ["不正な UTF-8 バイト列"] };
+  }
+}
+
 function $cput(up, op, fn) {
   return { op, fn, up };
 }
 
 const $ROOT_OPS = {
   "Console::println": (msg) => { console.log(msg); },
+  "Stderr::eprintln": (msg) => {
+    if (typeof process !== "undefined" && process.stderr) {
+      process.stderr.write(String(msg) + "\n");
+    } else {
+      console.error(msg);
+    }
+  },
   "Env::args": () => (typeof process !== "undefined" && Array.isArray(process.argv)) ? process.argv.slice(2) : [],
+  "Env::var": (key) => {
+    if (typeof process !== "undefined" && process.env && Object.prototype.hasOwnProperty.call(process.env, key) && process.env[key] !== undefined) {
+      return { $t: 1, f: [String(process.env[key])] };
+    }
+    return { $t: 0, f: [] };
+  },
+  "Env::exit": (code) => {
+    const c = Number(BigInt(code) & 255n);
+    process.exit(c);
+  },
+  "Fs::exists": (path) => {
+    const fs = process.getBuiltinModule("node:fs");
+    return fs.existsSync(path);
+  },
+  "Fs::read_bytes": (path) => {
+    try {
+      const fs = process.getBuiltinModule("node:fs");
+      const buf = fs.readFileSync(path === "-" ? 0 : path);
+      return { $t: 0, f: [Uint8Array.from(buf)] };
+    } catch (e) {
+      return { $t: 1, f: ["ファイルを読めません (" + path + "): " + (e && e.message ? e.message : String(e))] };
+    }
+  },
   "Fs::read_text": (path) => {
     try {
       const fs = process.getBuiltinModule("node:fs");
@@ -193,9 +321,11 @@ const $ROOT_OPS = {
       const nodePath = process.getBuiltinModule("node:path");
       const dir = nodePath.dirname(path);
       if (dir && dir !== "." && dir !== path) fs.mkdirSync(dir, { recursive: true });
+      const vb = bytes instanceof $Vec ? bytes.b : bytes;
       const u8 = new Uint8Array(bytes.length);
       for (let i = 0; i < bytes.length; i++) {
-        const n = Number(bytes[i]);
+        const el = vb[i];
+        const n = typeof el === "bigint" ? (el >= 0n && el <= 255n ? Number(el) : -1) : Number(el);
         if (!Number.isInteger(n) || n < 0 || n > 255) {
           return { $t: 1, f: ["バイト値が 0..=255 の範囲外です"] };
         }
@@ -247,7 +377,8 @@ function $toHost(v, rep, ctx, line) {
       return v;
     case "vec": {
       const out = [];
-      for (let i = 0; i < v.length; i++) out.push($toHost(v[i], rep.e, ctx, line));
+      const vb = v instanceof $Vec ? v.b : v;
+      for (let i = 0; i < v.length; i++) out.push($toHost(vb[i], rep.e, ctx, line));
       return out;
     }
     case "struct": {
@@ -341,17 +472,56 @@ async function $callExtAsync(fn, name, args, retRep, line) {
 }
 
 function $u8push(v, e) {
-  const r = new Uint8Array(v.length + 1);
+  const len = v.length;
+  const buf = v.buffer;
+  if (v.byteOffset === 0 && buf.$u === len && len < buf.byteLength) {
+    buf.$u = len + 1;
+    const r = new Uint8Array(buf, 0, len + 1);
+    r[len] = e;
+    return r;
+  }
+  const cap = Math.max((len + 1) * 2, 16);
+  const nbuf = new ArrayBuffer(cap);
+  nbuf.$u = len + 1;
+  const r = new Uint8Array(nbuf, 0, len + 1);
   r.set(v);
-  r[v.length] = e;
+  r[len] = e;
   return r;
 }
 
 function $i32push(v, e) {
-  const r = new Int32Array(v.length + 1);
+  const len = v.length;
+  const buf = v.buffer;
+  if (v.byteOffset === 0 && buf.$u === len && (len + 1) * 4 <= buf.byteLength) {
+    buf.$u = len + 1;
+    const r = new Int32Array(buf, 0, len + 1);
+    r[len] = e;
+    return r;
+  }
+  const cap = Math.max((len + 1) * 2, 16);
+  const nbuf = new ArrayBuffer(cap * 4);
+  nbuf.$u = len + 1;
+  const r = new Int32Array(nbuf, 0, len + 1);
   r.set(v);
-  r[v.length] = e;
+  r[len] = e;
   return r;
+}
+
+function $arrpush(v, e) {
+  if (v instanceof $Vec) {
+    const b = v.b;
+    const len = v.length;
+    if (b.length === len) {
+      b.push(e);
+      return new $Vec(b, len + 1);
+    }
+    const nb = b.slice(0, len);
+    nb.push(e);
+    return new $Vec(nb, len + 1);
+  }
+  const nb = v.slice();
+  nb.push(e);
+  return new $Vec(nb, nb.length);
 }
 
 function $u8set(v, i, e, line) {
@@ -370,14 +540,14 @@ function $i32set(v, i, e, line) {
 
 function $arrset(v, i, e, line) {
   if (i < 0 || i >= v.length) $fail("配列の添字が範囲外", line);
-  const r = [...v];
+  const r = v instanceof $Vec ? v.b.slice(0, v.length) : [...v];
   r[i] = e;
   return r;
 }
 
 function $vget(v, i, line) {
   if (i < 0 || i >= v.length) $fail("配列の添字が範囲外", line);
-  return v[i];
+  return v instanceof $Vec ? v.b[i] : v[i];
 }
 
 function $numstr(v) {
@@ -409,9 +579,13 @@ function $deepEq(a, b) {
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
     return true;
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
+  const aIsArr = Array.isArray(a) || (a instanceof $Vec);
+  const bIsArr = Array.isArray(b) || (b instanceof $Vec);
+  if (aIsArr && bIsArr) {
     if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!$deepEq(a[i], b[i])) return false;
+    const ab = a instanceof $Vec ? a.b : a;
+    const bb = b instanceof $Vec ? b.b : b;
+    for (let i = 0; i < a.length; i++) if (!$deepEq(ab[i], bb[i])) return false;
     return true;
   }
   if (typeof a === "object" && typeof b === "object" && "$t" in a && "$t" in b) {
@@ -431,7 +605,8 @@ function $show(v, rep) {
     case "ref": return "<ref>";
     case "vec": {
       const out = [];
-      for (let i = 0; i < v.length; i++) out.push($show(v[i], rep.e));
+      const vb = v instanceof $Vec ? v.b : v;
+      for (let i = 0; i < v.length; i++) out.push($show(vb[i], rep.e));
       return "[" + out.join(", ") + "]";
     }
     case "struct": {

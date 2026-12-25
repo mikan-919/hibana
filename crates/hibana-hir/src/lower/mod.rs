@@ -14,9 +14,9 @@ mod ty_pat;
 
 use crate::loader::LoadedModule;
 use crate::{
-    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, ENTRY_MODULE, EffectParamId,
-    HirEnumId, HirFnId, HirLocalId, HirPat, HirPatKind, HirProgram, HirStructId, HirType,
-    HirTypeAlias, HirTypeKind, ModuleId, TraitId, TypeAliasId, TypeParamId,
+    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT,
+    ENTRY_MODULE, EffectParamId, HirEnumId, HirFnId, HirLocalId, HirPat, HirPatKind, HirProgram,
+    HirStructId, HirType, HirTypeAlias, HirTypeKind, ModuleId, TraitId, TypeAliasId, TypeParamId,
 };
 use hibana_span::{Error, R, SourceFile, Span};
 use hibana_syntax::lexer::SyntaxContext;
@@ -89,9 +89,10 @@ pub(crate) fn lower_modules(
     sources: Vec<SourceFile>,
     modules: Vec<LoadedModule>,
     std_mod_id: ModuleId,
+    std_collections_mod_id: ModuleId,
     resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
 ) -> R<HirProgram> {
-    let mut cx = LowerCtx::new(sources, std_mod_id, &modules);
+    let mut cx = LowerCtx::new(sources, std_mod_id, std_collections_mod_id, &modules);
     cx.collect_all_declarations(&modules)?;
     cx.build_import_scopes(&modules, &resolved_uses)?;
     cx.lower_all_modules(&modules)
@@ -100,6 +101,7 @@ pub(crate) fn lower_modules(
 pub(crate) struct LowerCtx {
     pub(crate) sources: Vec<SourceFile>,
     pub(crate) std_mod_id: ModuleId,
+    pub(crate) std_collections_mod_id: ModuleId,
     pub(crate) mod_prefixes: HashMap<ModuleId, String>,
     pub(crate) builtin_lib_mods: HashSet<ModuleId>,
     pub(crate) exports: HashMap<ModuleId, ModuleExports>,
@@ -137,7 +139,12 @@ pub(crate) struct LowerCtx {
 }
 
 impl LowerCtx {
-    fn new(sources: Vec<SourceFile>, std_mod_id: ModuleId, modules: &[LoadedModule]) -> Self {
+    fn new(
+        sources: Vec<SourceFile>,
+        std_mod_id: ModuleId,
+        std_collections_mod_id: ModuleId,
+        modules: &[LoadedModule],
+    ) -> Self {
         let mut trait_methods = HashMap::new();
         trait_methods.insert(BUILTIN_CONSOLE_TRAIT, vec!["println".into()]);
         trait_methods.insert(
@@ -145,14 +152,17 @@ impl LowerCtx {
             vec!["sleep_ms".into(), "yield_now".into()],
         );
         trait_methods.insert(BUILTIN_FAIL_TRAIT, vec!["fail".into()]);
+        trait_methods.insert(BUILTIN_STDERR_TRAIT, vec!["eprintln".into()]);
         let mut trait_is_cap = HashMap::new();
         trait_is_cap.insert(BUILTIN_CONSOLE_TRAIT, true);
         trait_is_cap.insert(BUILTIN_ASYNC_TRAIT, true);
         trait_is_cap.insert(BUILTIN_FAIL_TRAIT, true);
+        trait_is_cap.insert(BUILTIN_STDERR_TRAIT, true);
         let mut trait_visibility = HashMap::new();
         trait_visibility.insert(BUILTIN_CONSOLE_TRAIT, (ENTRY_MODULE, true));
         trait_visibility.insert(BUILTIN_ASYNC_TRAIT, (ENTRY_MODULE, true));
         trait_visibility.insert(BUILTIN_FAIL_TRAIT, (ENTRY_MODULE, true));
+        trait_visibility.insert(BUILTIN_STDERR_TRAIT, (ENTRY_MODULE, true));
         let mut mod_prefixes = HashMap::new();
         let mut builtin_lib_mods = HashSet::new();
         for m in modules {
@@ -164,6 +174,7 @@ impl LowerCtx {
         Self {
             sources,
             std_mod_id,
+            std_collections_mod_id,
             mod_prefixes,
             builtin_lib_mods,
             exports: HashMap::new(),
@@ -342,6 +353,9 @@ impl LowerCtx {
         if module.is_none() && name == "Console" {
             return Ok((BUILTIN_CONSOLE_TRAIT, 0));
         }
+        if module.is_none() && name == "Stderr" {
+            return Ok((BUILTIN_STDERR_TRAIT, 0));
+        }
         if module.is_none() && name == "Async" {
             return Ok((BUILTIN_ASYNC_TRAIT, 0));
         }
@@ -487,13 +501,14 @@ impl LowerCtx {
     }
 }
 
-pub(crate) fn push_unique<K: Eq + std::hash::Hash, V: PartialEq>(
+pub(crate) fn push_unique_by<K: Eq + std::hash::Hash, V>(
     map: &mut HashMap<K, Vec<V>>,
     k: K,
     v: V,
+    same: impl Fn(&V, &V) -> bool,
 ) {
     let list = map.entry(k).or_default();
-    if !list.contains(&v) {
+    if !list.iter().any(|existing| same(existing, &v)) {
         list.push(v);
     }
 }
@@ -585,12 +600,12 @@ fn visit_type_aliases(
 
 #[cfg(test)]
 mod tests {
-    use crate::{BUILTIN_CONSOLE_TRAIT, HirExprKind, lower_program};
+    use crate::{BUILTIN_CONSOLE_TRAIT, BUILTIN_STDERR_TRAIT, HirExprKind, lower_program};
     use hibana_syntax::parse;
 
     #[test]
-    fn put_desugars_to_console_println_capability() {
-        let ast = parse("fn main() { put(42) }").unwrap();
+    fn put_and_eput_desugar_to_console_and_stderr_capabilities() {
+        let ast = parse("fn main() { put(42)\neput('warn') }").unwrap();
         let hir = lower_program(&ast).unwrap();
         let main_fn = hir.functions.iter().find(|f| f.name == "main").unwrap();
         let Some(tail) = &main_fn.body.tail else {
@@ -602,7 +617,18 @@ mod tests {
                 trait_id,
                 method,
                 ..
-            } if *trait_id == BUILTIN_CONSOLE_TRAIT && method == "println"
+            } if *trait_id == BUILTIN_STDERR_TRAIT && method == "eprintln"
+        ));
+        assert!(matches!(
+            &main_fn.body.stmts[0],
+            crate::HirStmt::Expr(crate::HirExpr {
+                kind: HirExprKind::CallEffect {
+                    trait_id,
+                    method,
+                    ..
+                },
+                ..
+            }) if *trait_id == BUILTIN_CONSOLE_TRAIT && method == "println"
         ));
     }
 

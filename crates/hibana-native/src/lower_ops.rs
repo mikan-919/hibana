@@ -200,8 +200,36 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
         self.b.switch_to(unhand_blk);
         if self.m.program.entry_provides_console {
             match op_name {
+                "Stderr::eprintln" if avs.len() == 1 => {
+                    let r = self.b.call_gpr(self.m.syms.rt_eprintln, vec![avs[0]]);
+                    self.b.mov(res, r);
+                    self.b.jmp(done_blk);
+                }
                 "Env::args" => {
                     let r = self.b.call_gpr(self.m.syms.rt_env_args, vec![]);
+                    self.b.mov(res, r);
+                    self.b.jmp(done_blk);
+                }
+                "Env::var" if avs.len() == 1 => {
+                    let r = self.b.call_gpr(self.m.syms.rt_env_var, vec![avs[0]]);
+                    self.b.mov(res, r);
+                    self.b.jmp(done_blk);
+                }
+                "Env::exit" if avs.len() == 1 => {
+                    let code_u8 = self.b.alu(LirAluOp::BitAnd, avs[0], self.b.iconst(0xFF));
+                    self.b.call_void(self.m.syms.os_exit, vec![code_u8]);
+                    self.b.emit(LirInst::TrapUnreachable);
+                }
+                "Fs::exists" if avs.len() == 1 => {
+                    let r = self.b.call_gpr(self.m.syms.rt_fs_exists, vec![avs[0]]);
+                    self.b.mov(res, r);
+                    self.b.jmp(done_blk);
+                }
+                "Fs::read_bytes" if avs.len() == 1 => {
+                    let ln = self.b.iconst(i64::from(line));
+                    let r = self
+                        .b
+                        .call_gpr(self.m.syms.rt_fs_read_bytes, vec![avs[0], ln]);
                     self.b.mov(res, r);
                     self.b.jmp(done_blk);
                 }

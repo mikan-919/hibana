@@ -445,12 +445,13 @@ pub fn build_str_split(rt: &RuntimeFnIds) -> Vec<u8> {
 
     f.local_get(0).i32_load(0).local_set(ls);
     f.local_get(1).i32_load(0).local_set(lp);
-    // empty Vec<String>: [len=0: i32][pad=0: i32]
-    f.i32_const(8)
+    // empty Vec<String>: [len=0, cap=0, buf=0, pad=0] (16B)
+    f.i32_const(16)
         .call(rt.alloc)
         .local_tee(vec)
         .i64_const(0)
         .i64_store(0);
+    f.local_get(vec).i64_const(0).i64_store(8);
 
     f.local_get(lp).op(0x45).if_(BlockType::Empty);
     {

@@ -217,7 +217,15 @@ impl<'a> ValCtx<'a> {
                     return Err(Error::new("Core IR 検証失敗: IntNeg の表現不整合").at(span));
                 }
             }
-            ExprKind::FloatNeg(inner) | ExprKind::FloatSqrt(inner) => {
+            ExprKind::IntToFloat(inner) => {
+                self.validate_expr(inner, env)?;
+                if !rep_compatible(&inner.rep, &PhysicalRep::Int(crate::IntRep::Int64))
+                    || expr.rep != PhysicalRep::Float64
+                {
+                    return Err(Error::new("Core IR 検証失敗: IntToFloat の表現不整合").at(span));
+                }
+            }
+            ExprKind::FloatNeg(inner) | ExprKind::FloatAbs(inner) | ExprKind::FloatSqrt(inner) => {
                 self.validate_expr(inner, env)?;
                 if !rep_compatible(&inner.rep, &PhysicalRep::Float64)
                     || expr.rep != PhysicalRep::Float64
@@ -225,12 +233,14 @@ impl<'a> ValCtx<'a> {
                     return Err(Error::new("Core IR 検証失敗: Float 単項演算の表現不整合").at(span));
                 }
             }
-            ExprKind::FloatFloor(inner) => {
+            ExprKind::FloatFloor(inner)
+            | ExprKind::FloatCeil(inner)
+            | ExprKind::FloatRound(inner) => {
                 self.validate_expr(inner, env)?;
                 if !rep_compatible(&inner.rep, &PhysicalRep::Float64)
                     || !matches!(expr.rep, PhysicalRep::Int(_))
                 {
-                    return Err(Error::new("Core IR 検証失敗: FloatFloor の表現不整合").at(span));
+                    return Err(Error::new("Core IR 検証失敗: Float 丸め演算の表現不整合").at(span));
                 }
             }
             ExprKind::Not(inner) => {
@@ -302,11 +312,24 @@ impl<'a> ValCtx<'a> {
             ExprKind::StrConcat(a, b)
             | ExprKind::StrSplit { s: a, sep: b }
             | ExprKind::StrStartsWith { s: a, prefix: b }
+            | ExprKind::StrEndsWith { s: a, suffix: b }
+            | ExprKind::StrContains { s: a, needle: b }
             | ExprKind::RefSet { cell: a, value: b }
             | ExprKind::VecGet { vec: a, index: b }
             | ExprKind::VecPush { vec: a, elem: b } => {
                 self.validate_expr(a, env)?;
                 self.validate_expr(b, env)?;
+            }
+            ExprKind::StrIndexOf {
+                s,
+                needle,
+                option_enum_id,
+            } => {
+                self.validate_expr(s, env)?;
+                self.validate_expr(needle, env)?;
+                if !self.enums.contains_key(option_enum_id) {
+                    return Err(Error::new("Core IR 検証失敗: StrIndexOf の EnumId 不明").at(span));
+                }
             }
             ExprKind::StrSlice {
                 s: a,
@@ -339,10 +362,53 @@ impl<'a> ValCtx<'a> {
             | ExprKind::Panic(x) => {
                 self.validate_expr(x, env)?;
             }
-            ExprKind::StrParseInt { s, result_enum_id } => {
+            ExprKind::StrParseInt { s, result_enum_id }
+            | ExprKind::StrParseFloat { s, result_enum_id } => {
                 self.validate_expr(s, env)?;
                 if !self.enums.contains_key(result_enum_id) {
-                    return Err(Error::new("Core IR 検証失敗: StrParseInt の EnumId 不明").at(span));
+                    return Err(
+                        Error::new("Core IR 検証失敗: StrParseInt/Float の EnumId 不明").at(span),
+                    );
+                }
+            }
+            ExprKind::StrCharFromCode {
+                code,
+                result_enum_id,
+            } => {
+                self.validate_expr(code, env)?;
+                if !rep_compatible(&code.rep, &PhysicalRep::Int(crate::IntRep::Int64))
+                    || !self.enums.contains_key(result_enum_id)
+                {
+                    return Err(Error::new(
+                        "Core IR 検証失敗: StrCharFromCode の表現または EnumId 不整合",
+                    )
+                    .at(span));
+                }
+            }
+            ExprKind::StrToUtf8Bytes(s) => {
+                self.validate_expr(s, env)?;
+                let expected = PhysicalRep::Vec(Box::new(PhysicalRep::Int(crate::IntRep::UInt8)));
+                if !rep_compatible(&s.rep, &PhysicalRep::Str) || expr.rep != expected {
+                    return Err(
+                        Error::new("Core IR 検証失敗: StrToUtf8Bytes の表現不整合").at(span)
+                    );
+                }
+            }
+            ExprKind::StrFromUtf8Bytes {
+                bytes,
+                result_enum_id,
+            } => {
+                self.validate_expr(bytes, env)?;
+                let bytes_ok = bytes.rep == PhysicalRep::Never
+                    || matches!(
+                        &bytes.rep,
+                        PhysicalRep::Vec(elem) if matches!(elem.as_ref(), PhysicalRep::Int(_))
+                    );
+                if !bytes_ok || !self.enums.contains_key(result_enum_id) {
+                    return Err(Error::new(
+                        "Core IR 検証失敗: StrFromUtf8Bytes の表現または EnumId 不整合",
+                    )
+                    .at(span));
                 }
             }
             ExprKind::VecLit { elems, .. } => {

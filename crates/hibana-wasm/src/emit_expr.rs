@@ -219,6 +219,24 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                 let sw = self.m.rt.str_starts_with;
                 self.fb.call(sw);
             }
+            ExprKind::StrEndsWith { s, suffix } => {
+                self.emit_expr(s);
+                self.emit_expr(suffix);
+                let ew = self.m.rt.str_ends_with;
+                self.fb.call(ew);
+            }
+            ExprKind::StrContains { s, needle } => {
+                self.emit_expr(s);
+                self.emit_expr(needle);
+                let ct = self.m.rt.str_contains;
+                self.fb.call(ct);
+            }
+            ExprKind::StrIndexOf { s, needle, .. } => {
+                self.emit_expr(s);
+                self.emit_expr(needle);
+                let iof = self.m.rt.str_index_of;
+                self.fb.call(iof);
+            }
             ExprKind::StrChars(inner) => {
                 let empty_ptr = self.m.pool.intern_str("") as i32;
                 let sp = self.m.rt.str_split;
@@ -233,10 +251,42 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                     self.fb.op(0xA7);
                 }
             }
+            ExprKind::StrCharFromCode { code, .. } => {
+                let cfc = self.m.rt.char_from_code;
+                self.emit_expr_as_i64(code);
+                self.fb.call(cfc);
+            }
             ExprKind::StrParseInt { s, .. } => {
                 let pi = self.m.rt.parse_int;
                 self.emit_expr(s);
                 self.fb.call(pi);
+            }
+            ExprKind::StrParseFloat { s, .. } => {
+                let pf = self.m.rt.parse_float;
+                self.emit_expr(s);
+                self.fb.call(pf);
+            }
+            ExprKind::StrToUtf8Bytes(inner) => {
+                let tb = self.m.rt.str_to_utf8_bytes;
+                self.emit_expr(inner);
+                self.fb.call(tb);
+            }
+            ExprKind::StrFromUtf8Bytes { bytes, .. } => {
+                let stride = match &bytes.rep {
+                    PhysicalRep::Vec(elem) => vec_elem_stride(elem) as i32,
+                    _ => 8,
+                };
+                let fb_fn = self.m.rt.str_from_utf8_bytes;
+                self.emit_expr(bytes);
+                self.fb.i32_const(stride).call(fb_fn);
+            }
+            ExprKind::IntToFloat(inner) => {
+                self.emit_expr_as_i64(inner);
+                self.fb.op(0xB9); // f64.convert_i64_s
+            }
+            ExprKind::FloatAbs(inner) => {
+                self.emit_expr(inner);
+                self.fb.op(0x99); // f64.abs (clears sign bit, turning -0.0 into +0.0)
             }
             ExprKind::FloatSqrt(inner) => {
                 let sq = self.m.rt.fsqrt;
@@ -247,6 +297,26 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                 let fl = self.m.rt.ffloor;
                 self.emit_expr(inner);
                 self.fb.i32_const(line).call(fl);
+                if let Some(irep) = expr.rep.as_int()
+                    && irep != IntRep::Int64
+                {
+                    self.emit_i64_to_int_rep(irep, OverflowMode::Checked64, line);
+                }
+            }
+            ExprKind::FloatCeil(inner) => {
+                let cl = self.m.rt.fceil;
+                self.emit_expr(inner);
+                self.fb.i32_const(line).call(cl);
+                if let Some(irep) = expr.rep.as_int()
+                    && irep != IntRep::Int64
+                {
+                    self.emit_i64_to_int_rep(irep, OverflowMode::Checked64, line);
+                }
+            }
+            ExprKind::FloatRound(inner) => {
+                let rn = self.m.rt.fround;
+                self.emit_expr(inner);
+                self.fb.i32_const(line).call(rn);
                 if let Some(irep) = expr.rep.as_int()
                     && irep != IntRep::Int64
                 {
@@ -274,34 +344,53 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
             ExprKind::VecLit { elem_rep, elems } => {
                 let stride = vec_elem_stride(elem_rep);
                 let alloc = self.m.rt.alloc;
-                let ptr = self.fb.alloc_local(ValType::I32);
-                let total = 8 + (elems.len() as u32) * stride;
-                self.fb.i32_const(total as i32).call(alloc).local_set(ptr);
-                self.fb
-                    .local_get(ptr)
-                    .i32_const(elems.len() as i32)
-                    .i32_store(0);
-                for (i, e) in elems.iter().enumerate() {
-                    let off = 8 + (i as u32) * stride;
-                    self.fb.local_get(ptr);
-                    self.emit_expr(e);
-                    match (stride, val_type(&e.rep)) {
-                        (1, _) => {
-                            self.fb.i32_store8(off);
+                let hdr = self.fb.alloc_local(ValType::I32);
+                if elems.is_empty() {
+                    self.fb.i32_const(16).call(alloc).local_set(hdr);
+                    self.fb.local_get(hdr).i64_const(0).i64_store(0);
+                    self.fb.local_get(hdr).i64_const(0).i64_store(8);
+                } else {
+                    let nbuf = self.fb.alloc_local(ValType::I32);
+                    let total = 8 + (elems.len() as u32) * stride;
+                    self.fb.i32_const(total as i32).call(alloc).local_set(nbuf);
+                    self.fb
+                        .local_get(nbuf)
+                        .i32_const(elems.len() as i32)
+                        .i32_store(0);
+                    self.fb.local_get(nbuf).i32_const(0).i32_store(4);
+                    for (i, e) in elems.iter().enumerate() {
+                        let off = 8 + (i as u32) * stride;
+                        self.fb.local_get(nbuf);
+                        self.emit_expr(e);
+                        match (stride, val_type(&e.rep)) {
+                            (1, _) => {
+                                self.fb.i32_store8(off);
+                            }
+                            (4, _) => {
+                                self.fb.i32_store(off);
+                            }
+                            (8, ValType::I64) => {
+                                self.fb.i64_store(off);
+                            }
+                            (8, ValType::F64) => {
+                                self.fb.f64_store(off);
+                            }
+                            _ => unreachable!(),
                         }
-                        (4, _) => {
-                            self.fb.i32_store(off);
-                        }
-                        (8, ValType::I64) => {
-                            self.fb.i64_store(off);
-                        }
-                        (8, ValType::F64) => {
-                            self.fb.f64_store(off);
-                        }
-                        _ => unreachable!(),
                     }
+                    self.fb.i32_const(16).call(alloc).local_set(hdr);
+                    self.fb
+                        .local_get(hdr)
+                        .i32_const(elems.len() as i32)
+                        .i32_store(0);
+                    self.fb
+                        .local_get(hdr)
+                        .i32_const(elems.len() as i32)
+                        .i32_store(4);
+                    self.fb.local_get(hdr).local_get(nbuf).i32_store(8);
+                    self.fb.local_get(hdr).i32_const(0).i32_store(12);
                 }
-                self.fb.local_get(ptr);
+                self.fb.local_get(hdr);
             }
             ExprKind::VecLen(inner) => {
                 self.emit_expr(inner);
@@ -338,6 +427,7 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
 
                 self.fb
                     .local_get(vloc)
+                    .i32_load(8)
                     .local_get(iloc)
                     .i32_const(stride as i32)
                     .op(0x6C)
@@ -526,14 +616,17 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
             ExprKind::ParallelAll { jobs, elem_rep } => {
                 let stride = vec_elem_stride(elem_rep);
                 let jvec = self.fb.alloc_local(ValType::I32);
+                let jbuf = self.fb.alloc_local(ValType::I32);
                 let len = self.fb.alloc_local(ValType::I32);
-                let out = self.fb.alloc_local(ValType::I32);
+                let out_buf = self.fb.alloc_local(ValType::I32);
+                let out_hdr = self.fb.alloc_local(ValType::I32);
                 let i = self.fb.alloc_local(ValType::I32);
                 let clos = self.fb.alloc_local(ValType::I32);
                 let alloc = self.m.rt.alloc;
 
                 self.emit_expr(jobs);
                 self.fb.local_tee(jvec).i32_load(0).local_set(len);
+                self.fb.local_get(jvec).i32_load(8).local_set(jbuf);
                 self.fb
                     .local_get(len)
                     .i32_const(stride as i32)
@@ -541,8 +634,9 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                     .i32_const(8)
                     .op(0x6A)
                     .call(alloc)
-                    .local_set(out);
-                self.fb.local_get(out).local_get(len).i32_store(0);
+                    .local_set(out_buf);
+                self.fb.local_get(out_buf).local_get(len).i32_store(0);
+                self.fb.local_get(out_buf).i32_const(0).i32_store(4);
 
                 let sig_idx = self.m.intern_sig(thunk_fn_sig(&[], elem_rep));
                 let d_brk = self.ctrl_depth + 1;
@@ -552,7 +646,7 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                 self.fb.local_get(i).local_get(len).op(0x4E).br_if(rel_brk);
 
                 self.fb
-                    .local_get(jvec)
+                    .local_get(jbuf)
                     .local_get(i)
                     .i32_const(4)
                     .op(0x6C)
@@ -561,7 +655,7 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                     .local_set(clos);
 
                 self.fb
-                    .local_get(out)
+                    .local_get(out_buf)
                     .local_get(i)
                     .i32_const(stride as i32)
                     .op(0x6C)
@@ -593,7 +687,13 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                 self.fb.br(0);
                 self.leave_end();
                 self.leave_end();
-                self.fb.local_get(out);
+
+                self.fb.i32_const(16).call(alloc).local_set(out_hdr);
+                self.fb.local_get(out_hdr).local_get(len).i32_store(0);
+                self.fb.local_get(out_hdr).local_get(len).i32_store(4);
+                self.fb.local_get(out_hdr).local_get(out_buf).i32_store(8);
+                self.fb.local_get(out_hdr).i32_const(0).i32_store(12);
+                self.fb.local_get(out_hdr);
             }
             ExprKind::ParallelJoin {
                 left,

@@ -433,37 +433,123 @@ pub fn build_show_any(rt: &RuntimeFnIds, pool: &StaticDataPool) -> Vec<u8> {
 }
 
 /// `$vec_push_{u8,32,64}(vec: i32, elem) -> i32`
+///
+/// `Vec` ヘッダ `[len: u32][cap: u32][buf_ptr: u32][0: u32]` と
+/// データバッファ `[claimed_len: u32][0: u32][elems...]` による Capacity Tail-Claim 償却 `O(1)` 追記。
 pub fn build_vec_push(rt: &RuntimeFnIds, stride: u32, elem_vt: ValType) -> Vec<u8> {
     let mut f = WasmFnBuilder::new(2);
     let len = f.alloc_local(ValType::I32);
+    let cap = f.alloc_local(ValType::I32);
+    let buf = f.alloc_local(ValType::I32);
+    let new_cap = f.alloc_local(ValType::I32);
+    let nbuf = f.alloc_local(ValType::I32);
     let old_bytes = f.alloc_local(ValType::I32);
-    let out = f.alloc_local(ValType::I32);
+    let hdr = f.alloc_local(ValType::I32);
     let _ = elem_vt;
 
     f.local_get(0).i32_load(0).local_set(len);
+    f.local_get(0).i32_load(4).local_set(cap);
+    f.local_get(0).i32_load(8).local_set(buf);
+
+    // Fast path: buf != 0 && len <u cap && load32(buf) == len
+    f.local_get(buf)
+        .i32_const(0)
+        .op(0x47) // ne
+        .local_get(len)
+        .local_get(cap)
+        .op(0x49) // lt_u
+        .op(0x71) // and
+        .if_(BlockType::Empty);
+    {
+        f.local_get(buf)
+            .i32_load(0)
+            .local_get(len)
+            .op(0x46) // claimed_len == len
+            .if_(BlockType::Empty);
+        {
+            f.local_get(buf)
+                .local_get(len)
+                .i32_const(1)
+                .op(0x6A)
+                .i32_store(0);
+            f.local_get(buf)
+                .local_get(len)
+                .i32_const(stride as i32)
+                .op(0x6C)
+                .op(0x6A)
+                .local_get(1);
+            match stride {
+                1 => {
+                    f.i32_store8(8);
+                }
+                4 => {
+                    f.i32_store(8);
+                }
+                8 => {
+                    f.i64_store(8);
+                }
+                _ => unreachable!(),
+            }
+            f.i32_const(16).call(rt.alloc).local_set(hdr);
+            f.local_get(hdr)
+                .local_get(len)
+                .i32_const(1)
+                .op(0x6A)
+                .i32_store(0);
+            f.local_get(hdr).local_get(cap).i32_store(4);
+            f.local_get(hdr).local_get(buf).i32_store(8);
+            f.local_get(hdr).i32_const(0).i32_store(12);
+            f.local_get(hdr).return_();
+        }
+        f.end();
+    }
+    f.end();
+
+    // Slow path: new_cap = max(len * 2, 8)
+    f.local_get(len)
+        .i32_const(2)
+        .op(0x6C)
+        .local_tee(new_cap)
+        .i32_const(8)
+        .op(0x49) // lt_u
+        .if_(BlockType::Empty)
+        .i32_const(8)
+        .local_set(new_cap)
+        .end();
+
+    f.local_get(new_cap)
+        .i32_const(stride as i32)
+        .op(0x6C)
+        .i32_const(8)
+        .op(0x6A)
+        .call(rt.alloc)
+        .local_set(nbuf);
+    f.local_get(nbuf)
+        .local_get(len)
+        .i32_const(1)
+        .op(0x6A)
+        .i32_store(0);
+    f.local_get(nbuf).i32_const(0).i32_store(4);
+
     f.local_get(len)
         .i32_const(stride as i32)
         .op(0x6C)
         .local_set(old_bytes);
     f.local_get(old_bytes)
-        .i32_const((8 + stride) as i32)
-        .op(0x6A)
-        .call(rt.alloc)
-        .local_set(out);
-    f.local_get(out)
-        .local_get(len)
-        .i32_const(1)
-        .op(0x6A)
-        .i32_store(0);
-    f.local_get(out)
+        .i32_const(0)
+        .op(0x4B) // gt_u
+        .if_(BlockType::Empty)
+        .local_get(nbuf)
         .i32_const(8)
         .op(0x6A)
-        .local_get(0)
+        .local_get(buf)
         .i32_const(8)
         .op(0x6A)
         .local_get(old_bytes)
-        .call(rt.memcopy);
-    f.local_get(out).local_get(old_bytes).op(0x6A).local_get(1);
+        .call(rt.memcopy)
+        .end();
+
+    f.local_get(nbuf).local_get(old_bytes).op(0x6A).local_get(1);
     match stride {
         1 => {
             f.i32_store8(8);
@@ -476,7 +562,17 @@ pub fn build_vec_push(rt: &RuntimeFnIds, stride: u32, elem_vt: ValType) -> Vec<u
         }
         _ => unreachable!(),
     }
-    f.local_get(out);
+
+    f.i32_const(16).call(rt.alloc).local_set(hdr);
+    f.local_get(hdr)
+        .local_get(len)
+        .i32_const(1)
+        .op(0x6A)
+        .i32_store(0);
+    f.local_get(hdr).local_get(new_cap).i32_store(4);
+    f.local_get(hdr).local_get(nbuf).i32_store(8);
+    f.local_get(hdr).i32_const(0).i32_store(12);
+    f.local_get(hdr);
     f.finish_body()
 }
 
@@ -485,7 +581,8 @@ pub fn build_vec_set(rt: &RuntimeFnIds, pool: &StaticDataPool, stride: u32) -> V
     let mut f = WasmFnBuilder::new(4);
     let len = f.alloc_local(ValType::I32);
     let bytes = f.alloc_local(ValType::I32);
-    let out = f.alloc_local(ValType::I32);
+    let nbuf = f.alloc_local(ValType::I32);
+    let hdr = f.alloc_local(ValType::I32);
 
     f.local_get(0).i32_load(0).local_set(len);
     f.local_get(1)
@@ -504,17 +601,19 @@ pub fn build_vec_set(rt: &RuntimeFnIds, pool: &StaticDataPool, stride: u32) -> V
         .i32_const(8)
         .op(0x6A)
         .call(rt.alloc)
-        .local_set(out);
-    f.local_get(out).local_get(len).i32_store(0);
-    f.local_get(out)
+        .local_set(nbuf);
+    f.local_get(nbuf).local_get(len).i32_store(0);
+    f.local_get(nbuf).i32_const(0).i32_store(4);
+    f.local_get(nbuf)
         .i32_const(8)
         .op(0x6A)
         .local_get(0)
+        .i32_load(8)
         .i32_const(8)
         .op(0x6A)
         .local_get(bytes)
         .call(rt.memcopy);
-    f.local_get(out)
+    f.local_get(nbuf)
         .local_get(1)
         .i32_const(stride as i32)
         .op(0x6C)
@@ -532,6 +631,11 @@ pub fn build_vec_set(rt: &RuntimeFnIds, pool: &StaticDataPool, stride: u32) -> V
         }
         _ => unreachable!(),
     }
-    f.local_get(out);
+    f.i32_const(16).call(rt.alloc).local_set(hdr);
+    f.local_get(hdr).local_get(len).i32_store(0);
+    f.local_get(hdr).local_get(len).i32_store(4);
+    f.local_get(hdr).local_get(nbuf).i32_store(8);
+    f.local_get(hdr).i32_const(0).i32_store(12);
+    f.local_get(hdr);
     f.finish_body()
 }

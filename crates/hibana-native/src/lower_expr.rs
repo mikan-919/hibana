@@ -173,6 +173,21 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                     .b
                     .call_gpr(self.m.syms.rt_str_starts_with, vec![sv, pv]))
             }
+            ExprKind::StrEndsWith { s, suffix } => {
+                let sv = self.lower_expr(s)?;
+                let pv = self.lower_expr(suffix)?;
+                Ok(self.b.call_gpr(self.m.syms.rt_str_ends_with, vec![sv, pv]))
+            }
+            ExprKind::StrContains { s, needle } => {
+                let sv = self.lower_expr(s)?;
+                let nv = self.lower_expr(needle)?;
+                Ok(self.b.call_gpr(self.m.syms.rt_str_contains, vec![sv, nv]))
+            }
+            ExprKind::StrIndexOf { s, needle, .. } => {
+                let sv = self.lower_expr(s)?;
+                let nv = self.lower_expr(needle)?;
+                Ok(self.b.call_gpr(self.m.syms.rt_str_index_of, vec![sv, nv]))
+            }
             ExprKind::StrChars(inner) => {
                 let sv = self.lower_expr(inner)?;
                 Ok(self.b.call_gpr(self.m.syms.rt_str_chars, vec![sv]))
@@ -181,9 +196,49 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 let sv = self.lower_expr(inner)?;
                 Ok(self.b.call_gpr(self.m.syms.rt_str_code, vec![sv]))
             }
+            ExprKind::StrCharFromCode { code, .. } => {
+                let cv = self.lower_expr(code)?;
+                Ok(self.b.call_gpr(self.m.syms.rt_char_from_code, vec![cv]))
+            }
             ExprKind::StrParseInt { s, .. } => {
                 let sv = self.lower_expr(s)?;
                 Ok(self.b.call_gpr(self.m.syms.rt_parse_int, vec![sv]))
+            }
+            ExprKind::StrParseFloat { s, .. } => {
+                let sv = self.lower_expr(s)?;
+                Ok(self.b.call_gpr(self.m.syms.rt_parse_float, vec![sv]))
+            }
+            ExprKind::StrToUtf8Bytes(inner) => {
+                let sv = self.lower_expr(inner)?;
+                Ok(self.b.call_gpr(self.m.syms.rt_str_to_utf8_bytes, vec![sv]))
+            }
+            ExprKind::StrFromUtf8Bytes { bytes, .. } => {
+                let bv = self.lower_expr(bytes)?;
+                let stride = match &bytes.rep {
+                    PhysicalRep::Vec(elem) => i64::from(vec_elem_stride(elem)),
+                    _ => 8,
+                };
+                let st_v = self.b.iconst(stride);
+                Ok(self
+                    .b
+                    .call_gpr(self.m.syms.rt_str_from_utf8_bytes, vec![bv, st_v]))
+            }
+            ExprKind::IntToFloat(inner) => {
+                let iv = self.lower_expr(inner)?;
+                let dst = self.b.xmm();
+                self.b.emit(LirInst::CvtI64ToF64 { dst, src: iv });
+                Ok(dst)
+            }
+            ExprKind::FloatAbs(inner) => {
+                let xv = self.lower_expr(inner)?;
+                let bits = self.b.gpr();
+                self.b.emit(LirInst::BitcastXmmToGpr { dst: bits, src: xv });
+                let cleared =
+                    self.b
+                        .alu(LirAluOp::BitAnd, bits, self.b.iconst(0x7FFF_FFFF_FFFF_FFFF));
+                let dst = self.b.xmm();
+                self.b.emit(LirInst::BitcastGprToXmm { dst, src: cleared });
+                Ok(dst)
             }
             ExprKind::FloatSqrt(inner) => {
                 let xv = self.lower_expr(inner)?;
@@ -206,6 +261,16 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 let xv = self.lower_expr(inner)?;
                 let ln = self.b.iconst(i64::from(line));
                 Ok(self.b.call_gpr(self.m.syms.rt_f64_floor, vec![xv, ln]))
+            }
+            ExprKind::FloatCeil(inner) => {
+                let xv = self.lower_expr(inner)?;
+                let ln = self.b.iconst(i64::from(line));
+                Ok(self.b.call_gpr(self.m.syms.rt_f64_ceil, vec![xv, ln]))
+            }
+            ExprKind::FloatRound(inner) => {
+                let xv = self.lower_expr(inner)?;
+                let ln = self.b.iconst(i64::from(line));
+                Ok(self.b.call_gpr(self.m.syms.rt_f64_round, vec![xv, ln]))
             }
             ExprKind::RefNew(inner) => {
                 let iv = self.lower_expr(inner)?;

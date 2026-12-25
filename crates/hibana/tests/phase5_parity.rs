@@ -607,7 +607,7 @@ fn cli_hibana_build_and_std_build_fs_capabilities() {
 
     // 3. `hibana test` 内での `with Fs { ... } in` / `with Env { ... } in` モック差し替え（実ディスク書き込みゼロで検証）
     let mock_test_src = r#"
-use std -> { assert_eq, Ok }
+use std -> { assert_eq, Ok, Some }
 use std::fs -> { Fs }
 use std::env -> { Env }
 
@@ -623,20 +623,29 @@ test 'mock Fs and Env capabilities in memory' {
             logged.set(`{path}:{bytes.len()}:{b0}`)
             Ok(())
         },
+        read_bytes(_path) -> Ok([72, 66]),
         read_text(path) -> Ok(`mock-read:{path}`),
         write_text(path, text) -> {
             logged.set(`{path}={text}`)
             Ok(())
         },
+        exists(path) -> path == 'in.txt',
     } in {
         emit_header('virtual/out.bin')
         assert_eq(logged.get(), 'virtual/out.bin:3:72')
         assert_eq(Fs::read_text('in.txt')?, 'mock-read:in.txt')
+        assert_eq(Fs::exists('in.txt'), true)
+        assert_eq(Fs::read_bytes('in.bin')?, [72, 66])
         Fs::write_text('out.txt', 'hello')?
         assert_eq(logged.get(), 'out.txt=hello')
     }
-    with Env { args() -> ['--check', 'draft.txt'] } in {
+    with Env {
+        args() -> ['--check', 'draft.txt'],
+        var(k) -> Some(`v:{k}`),
+        exit(_code) -> panic('unexpected exit'),
+    } in {
         assert_eq(Env::args(), ['--check', 'draft.txt'])
+        assert_eq(Env::var('MODE'), Some('v:MODE'))
     }
 }
 "#;

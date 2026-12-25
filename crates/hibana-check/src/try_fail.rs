@@ -2,73 +2,87 @@
 
 use crate::decl::GlobalCtx;
 use crate::mono::{CheckedExpr, FnChecker, LocalEntry};
-use crate::refine::{cast_block_rep, cast_expr_rep, expr_to_block};
+use crate::refine::{cast_block_rep, expr_to_block};
 use crate::smt::SymTerm;
-use crate::ty::{Ty, collect_type_facts};
+use crate::ty::{CanonTy, Ty, collect_type_facts};
 use hibana_core::{
     Block, EffectOpId, Expr, ExprKind, HandlerArm, Lit, Param, PhysicalRep, Stmt, TagArm,
 };
-use hibana_hir::{HirBlock, HirExpr, HirProgram, HirPropagateMap};
+use hibana_hir::{BUILTIN_FAIL_TRAIT, HirBlock, HirExpr, HirProgram, HirPropagateMap};
 use hibana_span::{R, Span};
+use std::collections::HashSet;
 
 /// 戻り値型が `Result<T, E>` または `Option<T>` のとき、自動捕捉すべき `Fail<E>` のエラー型 `E` を返す。
 pub(crate) fn auto_caught_fail_error_ty(ret_ty: &Ty, hir: &HirProgram) -> Option<Ty> {
     match ret_ty.unrefine() {
         Ty::Enum(eid, args) if *eid == hir.result_enum && args.len() == 2 => {
-            Some(args[1].unrefine().clone())
+            Some(args[1].deep_unrefine())
         }
         Ty::Enum(eid, args) if *eid == hir.option_enum && args.len() == 1 => Some(Ty::Unit),
         _ => None,
     }
 }
 
-/// Core IR ブロック内で未捕捉の `Fail::fail` が送出されうるかを判定する。
+/// Core IR ブロック内で未捕捉の特定 `Fail<E>::fail` 操作 `target_op` が送出されうるかを判定する。
 /// 純粋な `Ok(1)` / `Option::unwrap` 等に不要な `Handle` フレームを被せずインライン展開を保つために用いる。
-pub(crate) fn block_may_perform_fail(b: &Block) -> bool {
-    b.stmts.iter().any(stmt_may_perform_fail)
-        || b.tail.as_deref().is_some_and(expr_may_perform_fail)
+pub(crate) fn block_may_perform_fail_op(b: &Block, target_op: &EffectOpId) -> bool {
+    b.stmts
+        .iter()
+        .any(|s| stmt_may_perform_fail_op(s, target_op))
+        || b.tail
+            .as_deref()
+            .is_some_and(|e| expr_may_perform_fail_op(e, target_op))
 }
 
-fn stmt_may_perform_fail(s: &Stmt) -> bool {
+fn stmt_may_perform_fail_op(s: &Stmt, target_op: &EffectOpId) -> bool {
     match s {
         Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } | Stmt::Expr(init) => {
-            expr_may_perform_fail(init)
+            expr_may_perform_fail_op(init, target_op)
         }
         Stmt::While { cond, body, .. } => {
-            expr_may_perform_fail(cond) || block_may_perform_fail(body)
+            expr_may_perform_fail_op(cond, target_op) || block_may_perform_fail_op(body, target_op)
         }
-        Stmt::Return { value: Some(v), .. } => expr_may_perform_fail(v),
+        Stmt::Return { value: Some(v), .. } => expr_may_perform_fail_op(v, target_op),
         Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Return { value: None, .. } => false,
     }
 }
 
-fn expr_may_perform_fail(e: &Expr) -> bool {
+fn expr_may_perform_fail_op(e: &Expr, target_op: &EffectOpId) -> bool {
     match &e.kind {
         ExprKind::Perform { op, args } => {
-            op.0 == "Fail::fail" || args.iter().any(expr_may_perform_fail)
+            op == target_op || args.iter().any(|a| expr_may_perform_fail_op(a, target_op))
         }
         ExprKind::CallDirect { .. }
         | ExprKind::CallIndirect { .. }
         | ExprKind::ParallelAll { .. }
         | ExprKind::ParallelJoin { .. } => true,
         ExprKind::Handle { arms, body, .. } => {
-            let catches_fail = arms.iter().any(|a| a.op.0 == "Fail::fail");
-            arms.iter().any(|a| block_may_perform_fail(&a.body))
-                || (!catches_fail && block_may_perform_fail(body))
+            let catches_target = arms.iter().any(|a| &a.op == target_op);
+            arms.iter()
+                .any(|a| block_may_perform_fail_op(&a.body, target_op))
+                || (!catches_target && block_may_perform_fail_op(body, target_op))
         }
         ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Closure { .. } | ExprKind::AsyncYield => {
             false
         }
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntToFloat(x)
         | ExprKind::FloatNeg(x)
+        | ExprKind::FloatAbs(x)
         | ExprKind::FloatSqrt(x)
         | ExprKind::FloatFloor(x)
+        | ExprKind::FloatCeil(x)
+        | ExprKind::FloatRound(x)
         | ExprKind::Not(x)
         | ExprKind::StrLen(x)
         | ExprKind::StrChars(x)
         | ExprKind::StrCode(x)
+        | ExprKind::StrCharFromCode { code: x, .. }
         | ExprKind::StrParseInt { s: x, .. }
+        | ExprKind::StrParseFloat { s: x, .. }
+        | ExprKind::StrToUtf8Bytes(x)
+        | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
         | ExprKind::ToString(x)
         | ExprKind::VecLen(x)
         | ExprKind::FieldGet { base: x, .. }
@@ -76,7 +90,7 @@ fn expr_may_perform_fail(e: &Expr) -> bool {
         | ExprKind::RefGet(x)
         | ExprKind::AsyncSleep(x)
         | ExprKind::Panic(x)
-        | ExprKind::Exit { value: x, .. } => expr_may_perform_fail(x),
+        | ExprKind::Exit { value: x, .. } => expr_may_perform_fail_op(x, target_op),
         ExprKind::IntBin { lhs, rhs, .. }
         | ExprKind::IntPow { lhs, rhs, .. }
         | ExprKind::IntCmp { lhs, rhs, .. }
@@ -94,6 +108,19 @@ fn expr_may_perform_fail(e: &Expr) -> bool {
             s: lhs,
             prefix: rhs,
         }
+        | ExprKind::StrEndsWith {
+            s: lhs,
+            suffix: rhs,
+        }
+        | ExprKind::StrContains {
+            s: lhs,
+            needle: rhs,
+        }
+        | ExprKind::StrIndexOf {
+            s: lhs,
+            needle: rhs,
+            ..
+        }
         | ExprKind::VecGet {
             vec: lhs,
             index: rhs,
@@ -105,25 +132,33 @@ fn expr_may_perform_fail(e: &Expr) -> bool {
         | ExprKind::RefSet {
             cell: lhs,
             value: rhs,
-        } => expr_may_perform_fail(lhs) || expr_may_perform_fail(rhs),
+        } => expr_may_perform_fail_op(lhs, target_op) || expr_may_perform_fail_op(rhs, target_op),
         ExprKind::StrSlice { s, start, end }
         | ExprKind::VecSet {
             vec: s,
             index: start,
             elem: end,
-        } => expr_may_perform_fail(s) || expr_may_perform_fail(start) || expr_may_perform_fail(end),
+        } => {
+            expr_may_perform_fail_op(s, target_op)
+                || expr_may_perform_fail_op(start, target_op)
+                || expr_may_perform_fail_op(end, target_op)
+        }
         ExprKind::VecLit { elems: xs, .. }
         | ExprKind::StructLit { fields: xs, .. }
         | ExprKind::EnumLit { fields: xs, .. }
-        | ExprKind::CallExtern { args: xs, .. } => xs.iter().any(expr_may_perform_fail),
+        | ExprKind::CallExtern { args: xs, .. } => {
+            xs.iter().any(|x| expr_may_perform_fail_op(x, target_op))
+        }
         ExprKind::If {
             cond,
             then_branch,
             else_branch,
         } => {
-            expr_may_perform_fail(cond)
-                || block_may_perform_fail(then_branch)
-                || else_branch.as_ref().is_some_and(block_may_perform_fail)
+            expr_may_perform_fail_op(cond, target_op)
+                || block_may_perform_fail_op(then_branch, target_op)
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|b| block_may_perform_fail_op(b, target_op))
         }
         ExprKind::SwitchTag {
             scrutinee,
@@ -131,15 +166,19 @@ fn expr_may_perform_fail(e: &Expr) -> bool {
             default,
             ..
         } => {
-            expr_may_perform_fail(scrutinee)
-                || arms.iter().any(|a| block_may_perform_fail(&a.body))
-                || default.as_ref().is_some_and(block_may_perform_fail)
+            expr_may_perform_fail_op(scrutinee, target_op)
+                || arms
+                    .iter()
+                    .any(|a| block_may_perform_fail_op(&a.body, target_op))
+                || default
+                    .as_ref()
+                    .is_some_and(|b| block_may_perform_fail_op(b, target_op))
         }
-        ExprKind::Block(b) => block_may_perform_fail(b),
+        ExprKind::Block(b) => block_may_perform_fail_op(b, target_op),
     }
 }
 
-/// `Result<T, E>` / `Option<T>` を返す関数・メソッド・無名関数の本体を `Fail` 自動捕捉ハンドラで包む。
+/// `Result<T, E>` / `Option<T>` を返す関数・メソッド・無名関数の本体を具体 `Fail<E>` 自動捕捉ハンドラで包む。
 pub(crate) fn wrap_auto_fail_handler(
     g: &mut GlobalCtx<'_>,
     body_blk: Block,
@@ -147,7 +186,15 @@ pub(crate) fn wrap_auto_fail_handler(
     ret_rep: &PhysicalRep,
     span: Span,
 ) -> R<Block> {
-    if !block_may_perform_fail(&body_blk) {
+    let Some(caught_err_ty) = auto_caught_fail_error_ty(ret_ty, g.hir) else {
+        return Ok(body_blk);
+    };
+    let target_op = g.effect_op_id(
+        BUILTIN_FAIL_TRAIT,
+        std::slice::from_ref(&caught_err_ty),
+        "fail",
+    );
+    if !block_may_perform_fail_op(&body_blk, &target_op) {
         return Ok(body_blk);
     }
     let hid = g.fresh_handler_id();
@@ -156,12 +203,18 @@ pub(crate) fn wrap_auto_fail_handler(
     let arm = match ret_ty.unrefine() {
         Ty::Enum(eid, args) if *eid == g.hir.result_enum && args.len() == 2 => {
             let mono_ret = g.ensure_mono_enum(g.hir.result_enum, args)?;
-            let err_rep = mono_ret.variants[1].fields[0].2.clone();
+            let err_field_rep = mono_ret.variants[1].fields[0].2.clone();
+            let boundary_err_rep = g.physical_rep_of_ty(&caught_err_ty, &[])?;
+            let coerced_err = g.coerce_expr_rep(
+                Expr::new(ExprKind::Local(err_param), boundary_err_rep.clone(), span),
+                &err_field_rep,
+                span,
+            );
             let err_val = Expr::new(
                 ExprKind::EnumLit {
                     enum_id: mono_ret.core_id,
                     variant_index: 1,
-                    fields: vec![Expr::new(ExprKind::Local(err_param), err_rep.clone(), span)],
+                    fields: vec![coerced_err],
                 },
                 ret_rep.clone(),
                 span,
@@ -175,12 +228,12 @@ pub(crate) fn wrap_auto_fail_handler(
                 span,
             );
             HandlerArm {
-                op: EffectOpId::new("Fail::fail"),
+                op: target_op,
                 captures: Vec::new(),
                 params: vec![Param {
                     id: err_param,
                     name: "$fail_e".into(),
-                    rep: err_rep,
+                    rep: boundary_err_rep,
                 }],
                 ret: PhysicalRep::Never,
                 body: expr_to_block(exit_expr, PhysicalRep::Never),
@@ -207,7 +260,7 @@ pub(crate) fn wrap_auto_fail_handler(
                 span,
             );
             HandlerArm {
-                op: EffectOpId::new("Fail::fail"),
+                op: target_op,
                 captures: Vec::new(),
                 params: vec![Param {
                     id: err_param,
@@ -235,7 +288,7 @@ pub(crate) fn wrap_auto_fail_handler(
     Ok(expr_to_block(handle_expr, ret_rep.clone()))
 }
 
-/// `main` / `test` で未捕捉の `Fail<E>` を受け止め、エラー文字列表現で実行時トラップ（`Panic`）させるハンドラを生成する。
+/// `main` / `test` で未捕捉の各具体 `Fail<E>` を受け止め、エラー文字列表現で実行時トラップ（`Panic`）させるハンドラを生成する。
 pub(crate) fn wrap_root_fail_panic_handler(
     g: &mut GlobalCtx<'_>,
     body_blk: Block,
@@ -243,66 +296,81 @@ pub(crate) fn wrap_root_fail_panic_handler(
     fail_tys: &[Ty],
     span: Span,
 ) -> R<Block> {
-    let Some(err_ty) = fail_tys.first() else {
+    if fail_tys.is_empty() {
         return Ok(body_blk);
-    };
+    }
     let hid = g.fresh_handler_id();
-    let err_param = g.fresh_core_local();
-    let err_rep = g.physical_rep_of_ty(err_ty, &[])?;
-    let raw_local = Expr::new(ExprKind::Local(err_param), err_rep.clone(), span);
+    let mut arms = Vec::with_capacity(fail_tys.len());
+    let mut seen_ops = HashSet::new();
 
-    let msg_expr = if err_rep == PhysicalRep::Str {
-        raw_local
-    } else if err_rep == PhysicalRep::Unit {
-        Expr::new(
-            ExprKind::Lit(Lit::Str("None に対する '?' が失敗しました".into())),
-            PhysicalRep::Str,
-            span,
-        )
-    } else if let Some(disp_tid) = g.hir.display_trait
-        && g.satisfies_trait_bound(err_ty, disp_tid, &[])?
-        && let Some(sig) = g.resolve_method_call(err_ty, "to_string", Some(&Ty::Str), span)?
-    {
-        let arg0 = g.coerce_expr_rep(raw_local, &sig.param_reps[0], span);
-        Expr::new(
-            ExprKind::CallDirect {
-                callee: sig.core_id,
-                args: vec![arg0],
-            },
-            PhysicalRep::Str,
-            span,
-        )
-    } else {
-        Expr::new(
-            ExprKind::ToString(Box::new(raw_local)),
-            PhysicalRep::Str,
-            span,
-        )
-    };
+    for raw_err_ty in fail_tys {
+        let err_ty = raw_err_ty.deep_unrefine();
+        let canon = CanonTy::from_ty(&err_ty);
+        if !seen_ops.insert(canon) {
+            continue;
+        }
+        let op = g.effect_op_id(BUILTIN_FAIL_TRAIT, std::slice::from_ref(&err_ty), "fail");
+        let err_param = g.fresh_core_local();
+        let err_rep = g.physical_rep_of_ty(&err_ty, &[])?;
+        let raw_local = Expr::new(ExprKind::Local(err_param), err_rep.clone(), span);
 
-    let panic_expr = Expr::new(
-        ExprKind::Panic(Box::new(msg_expr)),
-        PhysicalRep::Never,
-        span,
-    );
-    let arm = HandlerArm {
-        op: EffectOpId::new("Fail::fail"),
-        captures: Vec::new(),
-        params: vec![Param {
-            id: err_param,
-            name: "$root_fail".into(),
-            rep: err_rep,
-        }],
-        ret: PhysicalRep::Never,
-        body: expr_to_block(panic_expr, PhysicalRep::Never),
-        span,
-    };
+        let msg_expr = if err_rep == PhysicalRep::Str {
+            raw_local
+        } else if err_rep == PhysicalRep::Unit {
+            Expr::new(
+                ExprKind::Lit(Lit::Str("None に対する '?' が失敗しました".into())),
+                PhysicalRep::Str,
+                span,
+            )
+        } else if let Some(disp_tid) = g.hir.display_trait
+            && g.satisfies_trait_bound(&err_ty, disp_tid, &[])?
+            && let Some(sig) = g.resolve_method_call(&err_ty, "to_string", Some(&Ty::Str), span)?
+        {
+            let arg0 = g.coerce_expr_rep(raw_local, &sig.param_reps[0], span);
+            Expr::new(
+                ExprKind::CallDirect {
+                    callee: sig.core_id,
+                    args: vec![arg0],
+                },
+                PhysicalRep::Str,
+                span,
+            )
+        } else {
+            Expr::new(
+                ExprKind::ToString(Box::new(raw_local)),
+                PhysicalRep::Str,
+                span,
+            )
+        };
+
+        let panic_expr = Expr::new(
+            ExprKind::Panic(Box::new(msg_expr)),
+            PhysicalRep::Never,
+            span,
+        );
+        arms.push(HandlerArm {
+            op,
+            captures: Vec::new(),
+            params: vec![Param {
+                id: err_param,
+                name: "$root_fail".into(),
+                rep: err_rep,
+            }],
+            ret: PhysicalRep::Never,
+            body: expr_to_block(panic_expr, PhysicalRep::Never),
+            span,
+        });
+    }
+
+    if arms.is_empty() {
+        return Ok(body_blk);
+    }
 
     let coerced_body = cast_block_rep(body_blk, ret_rep, span);
     let handle_expr = Expr::new(
         ExprKind::Handle {
             handler_id: hid,
-            arms: vec![arm],
+            arms,
             body: coerced_body,
         },
         ret_rep.clone(),
@@ -312,7 +380,7 @@ pub(crate) fn wrap_root_fail_panic_handler(
 }
 
 impl<'g, 'a> FnChecker<'g, 'a> {
-    /// `expr?` / `expr ? { e -> ... }` / `opt ? { -> ... }` を検査し、`SwitchTag` + `Perform("Fail::fail")` へ変換する。
+    /// `expr?` / `expr ? { e -> ... }` / `opt ? { -> ... }` を検査し、`SwitchTag` + `Perform("Fail<E>::fail")` へ変換する。
     pub(crate) fn check_propagate(
         &mut self,
         inner: &HirExpr,
@@ -340,15 +408,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         m.span,
                     );
                 }
-                let (mut map_blk, map_ty, _) = self.check_block(&m.body, None, m.span)?;
-                let base_err = map_ty.unrefine().clone();
+                let (map_blk, map_ty, _) = self.check_block(&m.body, None, m.span)?;
+                let base_err = map_ty.deep_unrefine();
                 self.require_fail_with_error_ty(&base_err, m.span)?;
-                let target_err_rep = self.g.physical_rep_of_ty(&base_err, &self.facts)?;
-                map_blk = cast_block_rep(map_blk, &target_err_rep, m.span);
-                let map_expr = Expr::new(ExprKind::Block(map_blk), target_err_rep, m.span);
+                let target_err_rep = self.g.physical_rep_of_ty(&base_err, &[])?;
+                let coerced_blk = self.g.coerce_block_rep(map_blk, &target_err_rep, m.span);
+                let map_expr = Expr::new(ExprKind::Block(coerced_blk), target_err_rep, m.span);
+                let op = self.g.effect_op_id(
+                    BUILTIN_FAIL_TRAIT,
+                    std::slice::from_ref(&base_err),
+                    "fail",
+                );
                 let perf = Expr::new(
                     ExprKind::Perform {
-                        op: EffectOpId::new("Fail::fail"),
+                        op,
                         args: vec![map_expr],
                     },
                     PhysicalRep::Never,
@@ -357,9 +430,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 expr_to_block(perf, PhysicalRep::Never)
             } else {
                 self.require_fail_with_error_ty(&Ty::Unit, span)?;
+                let op = self.g.effect_op_id(
+                    BUILTIN_FAIL_TRAIT,
+                    std::slice::from_ref(&Ty::Unit),
+                    "fail",
+                );
                 let perf = Expr::new(
                     ExprKind::Perform {
-                        op: EffectOpId::new("Fail::fail"),
+                        op,
                         args: vec![Expr::new(ExprKind::Lit(Lit::Unit), PhysicalRep::Unit, span)],
                     },
                     PhysicalRep::Never,
@@ -439,15 +517,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let blk_res = self.check_block(&m.body, None, m.span);
                 self.locals.remove(bid);
                 self.facts.truncate(saved_facts_len);
-                let (mut map_blk, map_ty, _) = blk_res?;
-                let base_err = map_ty.unrefine().clone();
+                let (map_blk, map_ty, _) = blk_res?;
+                let base_err = map_ty.deep_unrefine();
                 self.require_fail_with_error_ty(&base_err, m.span)?;
-                let target_err_rep = self.g.physical_rep_of_ty(&base_err, &self.facts)?;
-                map_blk = cast_block_rep(map_blk, &target_err_rep, m.span);
-                let map_expr = Expr::new(ExprKind::Block(map_blk), target_err_rep, m.span);
+                let target_err_rep = self.g.physical_rep_of_ty(&base_err, &[])?;
+                let coerced_blk = self.g.coerce_block_rep(map_blk, &target_err_rep, m.span);
+                let map_expr = Expr::new(ExprKind::Block(coerced_blk), target_err_rep, m.span);
+                let op = self.g.effect_op_id(
+                    BUILTIN_FAIL_TRAIT,
+                    std::slice::from_ref(&base_err),
+                    "fail",
+                );
                 let perf = Expr::new(
                     ExprKind::Perform {
-                        op: EffectOpId::new("Fail::fail"),
+                        op,
                         args: vec![map_expr],
                     },
                     PhysicalRep::Never,
@@ -455,17 +538,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 );
                 expr_to_block(perf, PhysicalRep::Never)
             } else {
-                let base_err = err_ty.unrefine().clone();
+                let base_err = err_ty.deep_unrefine();
                 self.require_fail_with_error_ty(&base_err, span)?;
-                let target_err_rep = self.g.physical_rep_of_ty(&base_err, &self.facts)?;
-                let casted_err = cast_expr_rep(
+                let target_err_rep = self.g.physical_rep_of_ty(&base_err, &[])?;
+                let casted_err = self.g.coerce_expr_rep(
                     Expr::new(ExprKind::Local(err_local), in_err_rep.clone(), span),
                     &target_err_rep,
                     span,
                 );
+                let op = self.g.effect_op_id(
+                    BUILTIN_FAIL_TRAIT,
+                    std::slice::from_ref(&base_err),
+                    "fail",
+                );
                 let perf = Expr::new(
                     ExprKind::Perform {
-                        op: EffectOpId::new("Fail::fail"),
+                        op,
                         args: vec![casted_err],
                     },
                     PhysicalRep::Never,
@@ -573,8 +661,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let res_rep = PhysicalRep::Enum(mono_res.core_id);
         let ok_field_rep = mono_res.variants[0].fields[0].2.clone();
         let err_field_rep = mono_res.variants[1].fields[0].2.clone();
+        let base_err_ty = err_ty.deep_unrefine();
+        let boundary_err_rep = self.g.physical_rep_of_ty(&base_err_ty, &[])?;
 
-        body_blk = cast_block_rep(body_blk, &ok_field_rep, body.span);
+        body_blk = self.g.coerce_block_rep(body_blk, &ok_field_rep, body.span);
         let body_val = Expr::new(ExprKind::Block(body_blk), ok_field_rep, body.span);
         let ok_wrapped = Expr::new(
             ExprKind::EnumLit {
@@ -588,15 +678,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
         let hid = self.g.fresh_handler_id();
         let err_param = self.g.fresh_core_local();
+        let coerced_err = self.g.coerce_expr_rep(
+            Expr::new(ExprKind::Local(err_param), boundary_err_rep.clone(), span),
+            &err_field_rep,
+            span,
+        );
         let err_val = Expr::new(
             ExprKind::EnumLit {
                 enum_id: mono_res.core_id,
                 variant_index: 1,
-                fields: vec![Expr::new(
-                    ExprKind::Local(err_param),
-                    err_field_rep.clone(),
-                    span,
-                )],
+                fields: vec![coerced_err],
             },
             res_rep.clone(),
             span,
@@ -609,13 +700,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             PhysicalRep::Never,
             span,
         );
+        let op = self.g.effect_op_id(
+            BUILTIN_FAIL_TRAIT,
+            std::slice::from_ref(&base_err_ty),
+            "fail",
+        );
         let arm = HandlerArm {
-            op: EffectOpId::new("Fail::fail"),
+            op,
             captures: Vec::new(),
             params: vec![Param {
                 id: err_param,
                 name: "$try_e".into(),
-                rep: err_field_rep,
+                rep: boundary_err_rep,
             }],
             ret: PhysicalRep::Never,
             body: expr_to_block(exit_expr, PhysicalRep::Never),

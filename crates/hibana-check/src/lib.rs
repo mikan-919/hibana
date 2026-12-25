@@ -2,6 +2,7 @@
 
 mod builtin;
 mod builtin_ext;
+mod builtin_prim;
 pub mod cache;
 mod call;
 mod closure;
@@ -17,6 +18,8 @@ pub mod solver;
 mod stmt;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v04;
 mod traits;
 mod try_fail;
 mod ty;

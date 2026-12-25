@@ -5,8 +5,8 @@ use crate::effects::{collect_free_locals_in_block, collect_mutated_locals_block}
 use crate::mono::{CheckedExpr, FnChecker, LocalEntry};
 use crate::refine::cast_block_rep;
 use crate::smt::SymTerm;
-use crate::ty::{EffectInst, MonoTypeKey, SubstEnv, Ty, collect_type_facts};
-use hibana_core::{EffectOpId, Expr, ExprKind, HandlerArm, Param, PhysicalRep};
+use crate::ty::{CanonTy, EffectInst, SubstEnv, Ty, collect_type_facts};
+use hibana_core::{Expr, ExprKind, HandlerArm, Param, PhysicalRep, Stmt};
 use hibana_hir::{
     BUILTIN_FAIL_TRAIT, HirBlock, HirEffectItem, HirExprKind, HirTypeKind, HirWithOpArm,
     HirWithProvision, TraitId,
@@ -83,18 +83,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.infer_cap_provision_args(p.trait_id, body, &p.arms, &mut tr_subst)?;
             }
 
-            let mut mono_keys = Vec::with_capacity(htr.type_params.len());
+            let mut canon_keys = Vec::with_capacity(htr.type_params.len());
             for tp in &htr.type_params {
                 if let Some(ty) = tr_subst.types.get(&tp.id)
                     && !matches!(ty, Ty::Param(_))
                 {
-                    let rep = self.g.physical_rep_of_ty(ty, &self.facts)?;
-                    mono_keys.push(MonoTypeKey::from_ty_and_rep(ty, &rep));
+                    canon_keys.push(CanonTy::from_ty(ty));
                 }
             }
             provided_insts.push(EffectInst {
                 trait_id: p.trait_id.0,
-                type_args: mono_keys,
+                type_args: canon_keys,
             });
             resolved_substs.push(tr_subst);
         }
@@ -152,13 +151,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     htr.type_params
                         .first()
                         .and_then(|tp| sub.types.get(&tp.id))
-                        .is_some_and(|t| t.unrefine() == fty.unrefine())
+                        .is_some_and(|t| CanonTy::from_ty(t) == CanonTy::from_ty(&fty))
                 });
                 if !handled
                     && !self
                         .recorded_fails
                         .iter()
-                        .any(|t| t.unrefine() == fty.unrefine())
+                        .any(|t| CanonTy::from_ty(t) == CanonTy::from_ty(&fty))
                 {
                     self.recorded_fails.push(fty);
                 }
@@ -186,6 +185,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
         for (p, tr_subst) in provisions.iter().zip(resolved_substs) {
             let htr = self.g.traits_hir[&p.trait_id];
+            let mut cap_targs = Vec::with_capacity(htr.type_params.len());
+            let mut raw_tr_subst = tr_subst.clone();
+            for tp in &htr.type_params {
+                let resolved_ty = tr_subst.types.get(&tp.id).cloned().unwrap_or(Ty::Unit);
+                raw_tr_subst
+                    .types
+                    .insert(tp.id, resolved_ty.deep_unrefine());
+                cap_targs.push(resolved_ty);
+            }
             for op_arm in &p.arms {
                 let tm = htr
                     .methods
@@ -243,10 +251,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
 
                 let mut arm_params = Vec::with_capacity(op_arm.params.len());
+                let mut boundary_coercions: Vec<Stmt> = Vec::new();
                 for (lp, (_, _, tm_pty_hir)) in op_arm.params.iter().zip(&tm.params) {
                     let expected_pty =
                         self.g
                             .resolve_type(tm_pty_hir, &tr_subst, None, &HashMap::new())?;
+                    let boundary_pty = if htr.type_params.is_empty() {
+                        expected_pty.clone()
+                    } else {
+                        self.g
+                            .resolve_type(tm_pty_hir, &raw_tr_subst, None, &HashMap::new())?
+                    };
+                    let boundary_prep = self.g.physical_rep_of_ty(&boundary_pty, &[])?;
                     let pty = match &lp.ty {
                         Some(ann) => {
                             let resolved = self.resolve_local_type(ann)?;
@@ -279,16 +295,45 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             sym: st,
                         },
                     );
-                    arm_params.push(Param {
-                        id: cid,
-                        name: lp.name.clone(),
-                        rep: prep,
-                    });
+                    if prep == boundary_prep {
+                        arm_params.push(Param {
+                            id: cid,
+                            name: lp.name.clone(),
+                            rep: boundary_prep,
+                        });
+                    } else {
+                        let raw_cid = self.g.fresh_core_local();
+                        arm_params.push(Param {
+                            id: raw_cid,
+                            name: format!("$raw_{}", lp.name),
+                            rep: boundary_prep.clone(),
+                        });
+                        let coerced_init = self.g.coerce_expr_rep(
+                            Expr::new(ExprKind::Local(raw_cid), boundary_prep, lp.span),
+                            &prep,
+                            lp.span,
+                        );
+                        boundary_coercions.push(Stmt::Let {
+                            id: cid,
+                            name: lp.name.clone(),
+                            mutable: false,
+                            rep: prep,
+                            init: coerced_init,
+                            span: lp.span,
+                        });
+                    }
                 }
 
                 let tm_ret_ty = self
                     .g
                     .resolve_type(&tm.ret, &tr_subst, None, &HashMap::new())?;
+                let boundary_ret_ty = if htr.type_params.is_empty() {
+                    tm_ret_ty.clone()
+                } else {
+                    self.g
+                        .resolve_type(&tm.ret, &raw_tr_subst, None, &HashMap::new())?
+                };
+                let boundary_ret_rep = self.g.physical_rep_of_ty(&boundary_ret_ty, &[])?;
                 let arm_ret_rep = self.g.physical_rep_of_ty(&tm_ret_ty, &arm_facts)?;
                 let exit_expected = if handle_ty == Ty::Never {
                     expected.cloned()
@@ -318,13 +363,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 } else {
                     Some((&tm_ret_ty, &arm_ret_rep))
                 };
-                let (arm_blk, inferred_arm_ty, _) =
+                let (mut arm_blk, inferred_arm_ty, _) =
                     arm_fc.check_block(&op_arm.body, exp_arm, op_arm.body.span)?;
                 for rf in arm_fc.recorded_fails {
                     if !self
                         .recorded_fails
                         .iter()
-                        .any(|t| t.unrefine() == rf.unrefine())
+                        .any(|t| CanonTy::from_ty(t) == CanonTy::from_ty(&rf))
                     {
                         self.recorded_fails.push(rf);
                     }
@@ -341,14 +386,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         op_arm.span,
                     );
                 }
+                if !boundary_coercions.is_empty() {
+                    boundary_coercions.extend(arm_blk.stmts);
+                    arm_blk.stmts = boundary_coercions;
+                }
                 let final_arm_rep = if matches!(tm_ret_ty, Ty::Param(_)) {
                     self.g.physical_rep_of_ty(&inferred_arm_ty, &self.facts)?
                 } else {
-                    arm_ret_rep
+                    boundary_ret_rep
                 };
+                arm_blk = self
+                    .g
+                    .coerce_block_rep(arm_blk, &final_arm_rep, op_arm.body.span);
 
                 arms.push(HandlerArm {
-                    op: EffectOpId::new(format!("{}::{}", htr.name, tm.name)),
+                    op: self.g.effect_op_id(p.trait_id, &cap_targs, &tm.name),
                     captures,
                     params: arm_params,
                     ret: final_arm_rep,
@@ -408,9 +460,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 && !tr_subst.types.contains_key(&tp)
                 && let Some(tail) = &arm.body.tail
                 && !matches!(tail.kind, HirExprKind::Exit(_))
-                && let Ok(checked) = self.check_expr(tail, None)
+                && let Some(inferred_ty) = self.check_expr_snapshot(tail)
             {
-                tr_subst.types.insert(tp, checked.ty);
+                tr_subst.types.insert(tp, inferred_ty);
             }
         }
         if tr_subst.types.len() < htr.type_params.len() {
@@ -445,11 +497,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             && let Some(eff_arg) = find_effect_call_arg_in_block(with_body, trait_id)
             && let Some(tm) = htr.methods.first()
             && let Some((_, _, phty)) = tm.params.first()
-            && let Ok(checked_arg) = self.check_expr(eff_arg, None)
+            && let Some(checked_arg_ty) = self.check_expr_snapshot(eff_arg)
         {
             let _ = self
                 .g
-                .match_hir_type_pattern(phty, checked_arg.ty.unrefine(), tr_subst)?;
+                .match_hir_type_pattern(phty, checked_arg_ty.unrefine(), tr_subst)?;
         }
         for tp in &htr.type_params {
             tr_subst.types.entry(tp.id).or_insert(Ty::Str);

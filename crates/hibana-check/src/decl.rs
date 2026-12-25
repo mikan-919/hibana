@@ -1,15 +1,16 @@
 //! 宣言インデクシング、型解決、単相化キャッシュ（`StructDef` / `EnumDef` / `Function`）。
 
 use crate::smt::{Prover, SymTerm, SymVar};
-use crate::ty::{EffectInst, MonoTypeKey, SubstEnv, Ty, collect_type_facts};
+use crate::ty::{CanonTy, EffectInst, MonoTypeKey, SubstEnv, Ty, collect_type_facts};
 use hibana_core::{
-    EnumDef, EnumId, EnumVariantDef, ExternFnDef, ExternFnId, FnId, Function, HandlerId, IntRep,
-    LocalId, PhysicalRep, StructDef, StructId,
+    EffectOpId, EnumDef, EnumId, EnumVariantDef, ExternFnDef, ExternFnId, FnId, Function,
+    HandlerId, IntRep, LocalId, PhysicalRep, StructDef, StructId,
 };
 use hibana_hir::{
-    BuiltinCall, HirEffectItem, HirEnum, HirEnumId, HirExpr, HirExprKind, HirExternFn,
-    HirExternFnId, HirFn, HirFnId, HirLocalId, HirProgram, HirStruct, HirStructId, HirTrait,
-    HirType, HirTypeAlias, HirTypeKind, HirWithReq, ModuleId, TraitId, TypeAliasId, UnaryOp,
+    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT, BuiltinCall, HirEffectItem,
+    HirEnum, HirEnumId, HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirFnId,
+    HirLocalId, HirProgram, HirStruct, HirStructId, HirTrait, HirType, HirTypeAlias, HirTypeKind,
+    HirWithReq, ModuleId, TraitId, TypeAliasId, UnaryOp,
 };
 use hibana_span::{Error, R, Span};
 use std::collections::{BTreeSet, HashMap};
@@ -231,10 +232,118 @@ impl<'a> GlobalCtx<'a> {
     }
 
     pub fn trait_name(&self, id: TraitId) -> String {
+        if id == BUILTIN_CONSOLE_TRAIT {
+            return "Console".into();
+        }
+        if id == BUILTIN_STDERR_TRAIT {
+            return "Stderr".into();
+        }
         self.traits_hir
             .get(&id)
             .map(|t| t.name.clone())
             .unwrap_or_else(|| format!("Trait#{}", id.0))
+    }
+
+    /// ケイパビリティ操作の一意ディスパッチ ID を生成する。
+    /// ホスト標準ケイパビリティ（`Console`, `Stderr`, `Build`, `Fs`, `Env`）は既存のホスト識別子を維持し、
+    /// `Fail<E>` およびユーザー定義 `capability`（ジェネリック・モジュール別同名定義を含む）は
+    /// 細分化述語を剥がした正規化構造型キーと `TraitId` を埋め込んで混線を完全に防止する。
+    pub fn effect_op_id(&self, trait_id: TraitId, type_args: &[Ty], method: &str) -> EffectOpId {
+        if trait_id == BUILTIN_CONSOLE_TRAIT {
+            return EffectOpId::new(format!("Console::{method}"));
+        }
+        if trait_id == BUILTIN_STDERR_TRAIT {
+            return EffectOpId::new(format!("Stderr::{method}"));
+        }
+        if self.hir.build_trait == Some(trait_id) {
+            return EffectOpId::new(format!("Build::{method}"));
+        }
+        if self.hir.fs_trait == Some(trait_id) {
+            return EffectOpId::new(format!("Fs::{method}"));
+        }
+        if self.hir.env_trait == Some(trait_id) {
+            return EffectOpId::new(format!("Env::{method}"));
+        }
+        if trait_id == BUILTIN_FAIL_TRAIT {
+            let key = type_args
+                .first()
+                .map(|t| CanonTy::from_ty(t).canonical_key())
+                .unwrap_or_else(|| "unit".into());
+            return EffectOpId::new(format!("Fail<{key}>::{method}"));
+        }
+        let name = self.trait_name(trait_id);
+        if type_args.is_empty() {
+            EffectOpId::new(format!("{name}#{}::{method}", trait_id.0))
+        } else {
+            let keys: Vec<String> = type_args
+                .iter()
+                .map(|t| CanonTy::from_ty(t).canonical_key())
+                .collect();
+            EffectOpId::new(format!(
+                "{name}#{}<{}>::{method}",
+                trait_id.0,
+                keys.join(",")
+            ))
+        }
+    }
+
+    pub fn effect_inst_display(&self, eff: &EffectInst) -> String {
+        let base = self.trait_name(TraitId(eff.trait_id));
+        if eff.type_args.is_empty() {
+            base
+        } else {
+            let args: Vec<String> = eff
+                .type_args
+                .iter()
+                .map(|ct| {
+                    ct.to_ty()
+                        .display_name(&self.struct_names, &self.enum_names)
+                })
+                .collect();
+            format!("{base}<{}>", args.join(", "))
+        }
+    }
+
+    /// `&self` のみで具体 `HirType`（型パラメータを含まない型）を `CanonTy` へ解決する（効果推論用）。
+    pub fn try_resolve_concrete_canon_ty(&self, hty: &HirType) -> Option<CanonTy> {
+        match &hty.kind {
+            HirTypeKind::Unit => Some(CanonTy::Unit),
+            HirTypeKind::Bool => Some(CanonTy::Bool),
+            HirTypeKind::Int => Some(CanonTy::Int),
+            HirTypeKind::Float => Some(CanonTy::Float),
+            HirTypeKind::Str => Some(CanonTy::Str),
+            HirTypeKind::Never => Some(CanonTy::Never),
+            HirTypeKind::SelfTy | HirTypeKind::Param(_) => None,
+            HirTypeKind::Refine { base, .. } => self.try_resolve_concrete_canon_ty(base),
+            HirTypeKind::Vec(inner) => Some(CanonTy::Vec(Box::new(
+                self.try_resolve_concrete_canon_ty(inner)?,
+            ))),
+            HirTypeKind::Ref(inner) => Some(CanonTy::Ref(Box::new(
+                self.try_resolve_concrete_canon_ty(inner)?,
+            ))),
+            HirTypeKind::Struct(sid, args) => {
+                let mut rargs = Vec::with_capacity(args.len());
+                for a in args {
+                    rargs.push(self.try_resolve_concrete_canon_ty(a)?);
+                }
+                Some(CanonTy::Struct(sid.0, rargs))
+            }
+            HirTypeKind::Enum(eid, args) => {
+                let mut rargs = Vec::with_capacity(args.len());
+                for a in args {
+                    rargs.push(self.try_resolve_concrete_canon_ty(a)?);
+                }
+                Some(CanonTy::Enum(eid.0, rargs))
+            }
+            HirTypeKind::Alias(aid, args) => {
+                let alias = self.aliases.get(aid)?;
+                if !alias.type_params.is_empty() || !args.is_empty() {
+                    return None;
+                }
+                self.try_resolve_concrete_canon_ty(&alias.ty)
+            }
+            HirTypeKind::Fn { .. } => None,
+        }
     }
 
     /// `HirType` を（与えられたジェネリック代入環境・Self 型・局所記号環境の下で）具体 `Ty` へ解決する。
@@ -352,8 +461,7 @@ impl<'a> GlobalCtx<'a> {
                     let mut keys = Vec::with_capacity(type_args.len());
                     for ta in type_args {
                         let resolved = self.resolve_type(ta, subst, self_ty, env_syms)?;
-                        let rep = self.physical_rep_of_ty(&resolved, &[])?;
-                        keys.push(MonoTypeKey::from_ty_and_rep(&resolved, &rep));
+                        keys.push(CanonTy::from_ty(&resolved));
                     }
                     effs.insert(EffectInst {
                         trait_id: trait_id.0,

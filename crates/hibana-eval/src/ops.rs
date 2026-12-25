@@ -1,6 +1,6 @@
-//! 評価器の純粋値演算・文字列化・構造等値ヘルパ。
+//! 評価器の純粋値演算・文字列化・UTF-8 変換・数値変換・構造等値ヘルパ。
 
-use crate::Value;
+use crate::value::{Value, VecVal};
 use hibana_core::EnumId;
 use hibana_span::{Error, R, Span};
 use std::rc::Rc;
@@ -14,7 +14,10 @@ pub(crate) fn values_deep_eq(a: &Value, b: &Value) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Ref(x), Value::Ref(y)) => Rc::ptr_eq(x, y),
         (Value::Vec(xs), Value::Vec(ys)) => {
-            xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| values_deep_eq(x, y))
+            xs.len() == ys.len()
+                && xs.with_slice(|sx| {
+                    ys.with_slice(|sy| sx.iter().zip(sy.iter()).all(|(x, y)| values_deep_eq(x, y)))
+                })
         }
         (
             Value::Struct {
@@ -92,7 +95,7 @@ pub(crate) fn str_split_val(s: &str, sep: &str) -> Value {
     } else {
         s.split(sep).map(|p| Value::Str(p.into())).collect()
     };
-    Value::Vec(parts.into())
+    Value::Vec(VecVal::from_vec(parts))
 }
 
 pub(crate) fn str_slice_val(s: &str, start: i64, end: i64, span: Span) -> R<Value> {
@@ -105,9 +108,45 @@ pub(crate) fn str_slice_val(s: &str, start: i64, end: i64, span: Span) -> R<Valu
     Ok(Value::Str(sub.into()))
 }
 
+pub(crate) fn str_index_of_result(s: &str, needle: &str, option_enum_id: EnumId) -> Value {
+    match s.find(needle) {
+        Some(byte_pos) => {
+            let cp_idx = s[..byte_pos].chars().count() as i64;
+            Value::Enum {
+                enum_id: option_enum_id,
+                variant_index: 1,
+                fields: vec![Value::Int(cp_idx)].into(),
+            }
+        }
+        None => Value::Enum {
+            enum_id: option_enum_id,
+            variant_index: 0,
+            fields: Vec::new().into(),
+        },
+    }
+}
+
+pub(crate) fn char_from_code_result(code: i64, result_enum_id: EnumId) -> Value {
+    if let Ok(u) = u32::try_from(code)
+        && let Some(ch) = char::from_u32(u)
+    {
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        return Value::Enum {
+            enum_id: result_enum_id,
+            variant_index: 0,
+            fields: vec![Value::Str((*s).into())].into(),
+        };
+    }
+    Value::Enum {
+        enum_id: result_enum_id,
+        variant_index: 1,
+        fields: vec![Value::Str("不正な Unicode スカラ値".into())].into(),
+    }
+}
+
 pub(crate) fn parse_int_result(s: &str, result_enum_id: EnumId) -> Value {
-    let parsed = parse_strict_i64(s);
-    match parsed {
+    match parse_strict_i64(s) {
         Some(n) => Value::Enum {
             enum_id: result_enum_id,
             variant_index: 0,
@@ -135,6 +174,102 @@ fn parse_strict_i64(s: &str) -> Option<i64> {
     s.parse::<i64>().ok()
 }
 
+pub(crate) fn parse_float_result(s: &str, result_enum_id: EnumId) -> Value {
+    match parse_strict_f64(s) {
+        Some(v) => Value::Enum {
+            enum_id: result_enum_id,
+            variant_index: 0,
+            fields: vec![Value::Float(v)].into(),
+        },
+        None => Value::Enum {
+            enum_id: result_enum_id,
+            variant_index: 1,
+            fields: vec![Value::Str("小数として読めない".into())].into(),
+        },
+    }
+}
+
+fn parse_strict_f64(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == int_start {
+        return None;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac_start {
+            return None;
+        }
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return None;
+        }
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    let v = s.parse::<f64>().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    Some(v)
+}
+
+pub(crate) fn str_to_utf8_bytes_val(s: &str) -> Value {
+    let items: Vec<Value> = s.bytes().map(|b| Value::Int(i64::from(b))).collect();
+    Value::Vec(VecVal::from_vec(items))
+}
+
+pub(crate) fn str_from_utf8_bytes_result(xs: &VecVal, result_enum_id: EnumId) -> Value {
+    let decoded = xs.with_slice(|slice| -> Option<String> {
+        let mut raw = Vec::with_capacity(slice.len());
+        for item in slice {
+            let Value::Int(n) = item else {
+                return None;
+            };
+            let b = u8::try_from(*n).ok()?;
+            raw.push(b);
+        }
+        std::str::from_utf8(&raw).ok().map(str::to_owned)
+    });
+    match decoded {
+        Some(s) => Value::Enum {
+            enum_id: result_enum_id,
+            variant_index: 0,
+            fields: vec![Value::Str(s.into())].into(),
+        },
+        None => Value::Enum {
+            enum_id: result_enum_id,
+            variant_index: 1,
+            fields: vec![Value::Str("不正な UTF-8 バイト列".into())].into(),
+        },
+    }
+}
+
+pub(crate) fn float_abs_norm(x: f64) -> f64 {
+    if x == 0.0 { 0.0 } else { x.abs() }
+}
+
 pub(crate) fn float_sqrt_checked(x: f64, span: Span) -> R<f64> {
     if x < 0.0 {
         return Err(Error::new("sqrt の引数が負").at(span));
@@ -147,11 +282,29 @@ pub(crate) fn float_sqrt_checked(x: f64, span: Span) -> R<f64> {
 }
 
 pub(crate) fn float_floor_checked(x: f64, span: Span) -> R<i64> {
-    let f = x.floor();
-    if !f.is_finite() || f < -9_223_372_036_854_775_808.0 || f >= 9_223_372_036_854_775_808.0 {
+    float_to_i64_checked(x.floor(), span)
+}
+
+pub(crate) fn float_ceil_checked(x: f64, span: Span) -> R<i64> {
+    float_to_i64_checked(x.ceil(), span)
+}
+
+pub(crate) fn float_round_checked(x: f64, span: Span) -> R<i64> {
+    if !x.is_finite() {
         return Err(Error::new("オーバーフロー").at(span));
     }
-    Ok(f as i64)
+    let ax = x.abs();
+    let fl = ax.floor();
+    let mag = if ax - fl >= 0.5 { fl + 1.0 } else { fl };
+    let r = if x < 0.0 { -mag } else { mag };
+    float_to_i64_checked(r, span)
+}
+
+fn float_to_i64_checked(v: f64, span: Span) -> R<i64> {
+    if !v.is_finite() || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&v) {
+        return Err(Error::new("オーバーフロー").at(span));
+    }
+    Ok(v as i64)
 }
 
 /// JS の `$numstr` と 100% 同一の十進表記（指数表記なし、`-0.0` は `"-0"`）。

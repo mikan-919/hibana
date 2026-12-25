@@ -3,15 +3,18 @@
 //! `hibana-core::Program` のみを受け取って実行し、Surface AST・HIR・ソルバに一切依存しない。
 
 mod expr;
+mod expr_control;
+mod expr_data;
 mod host;
 mod ops;
 mod value;
 
-pub use host::{HostExterns, HostValue};
+pub use host::{HostEffectOutcome, HostExterns, HostValue};
 pub use ops::format_float;
 
 use hibana_core::{
-    Block, EffectOpId, FnId, Function, HandlerArm, LocalId, PhysicalRep, Program, Stmt,
+    Block, CONSOLE_PRINTLN_OP, EffectOpId, FnId, Function, HandlerArm, LocalId, PhysicalRep,
+    Program, STDERR_EPRINTLN_OP, Stmt,
 };
 use hibana_span::{Error, R, Span};
 use host::{host_to_value, value_to_host};
@@ -19,10 +22,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use value::{ClosureVal, CtxNode, Flow, Value, lookup_ctx};
 
-/// 評価結果（標準出力ログ）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 評価結果（標準出力・標準エラー出力・`Env::exit` 終了コード）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalOutput {
     pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
 }
 
 pub(crate) struct Evaluator<'a> {
@@ -30,14 +35,13 @@ pub(crate) struct Evaluator<'a> {
     pub(crate) funcs: HashMap<FnId, &'a Function>,
     pub(crate) host: Option<&'a HostExterns>,
     pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
-/// Core IR プログラムを直接評価し、キャプチャした標準出力を返す。
+/// Core IR プログラムを直接評価し、キャプチャした出力を返す。
 pub fn eval_program(program: &Program) -> R<EvalOutput> {
     let Some(entry_id) = program.entry else {
-        return Ok(EvalOutput {
-            stdout: String::new(),
-        });
+        return Ok(EvalOutput::default());
     };
     eval_fn(program, entry_id)
 }
@@ -45,14 +49,12 @@ pub fn eval_program(program: &Program) -> R<EvalOutput> {
 /// 外部ホスト実装（`HostExterns`）付きで Core IR プログラムを評価する。
 pub fn eval_program_with_host(program: &Program, host: &HostExterns) -> R<EvalOutput> {
     let Some(entry_id) = program.entry else {
-        return Ok(EvalOutput {
-            stdout: String::new(),
-        });
+        return Ok(EvalOutput::default());
     };
     eval_fn_with_host(program, entry_id, host)
 }
 
-/// 指定した引数なし関数（`main` または `test` ブロック）を基底 `Console` ハンドラ付きで実行する。
+/// 指定した引数なし関数（`main` または `test` ブロック）を基底 `Console` / `Stderr` ハンドラ付きで実行する。
 pub fn eval_fn(program: &Program, fn_id: FnId) -> R<EvalOutput> {
     eval_fn_inner(program, fn_id, None)
 }
@@ -74,14 +76,22 @@ fn eval_fn_inner(program: &Program, fn_id: FnId, host: Option<&HostExterns>) -> 
         funcs,
         host,
         stdout: String::new(),
+        stderr: String::new(),
     };
     let root_ctx = if program.entry_provides_console {
         Some(Rc::new(CtxNode::RootConsole))
     } else {
         None
     };
-    let _ = ev.call_fn(target_fn, Vec::new(), root_ctx, target_fn.span)?;
-    Ok(EvalOutput { stdout: ev.stdout })
+    let exit_code = match ev.call_fn(target_fn, Vec::new(), root_ctx, target_fn.span)? {
+        Flow::ProcessExit(code) => Some(code),
+        _ => None,
+    };
+    Ok(EvalOutput {
+        stdout: ev.stdout,
+        stderr: ev.stderr,
+        exit_code,
+    })
 }
 
 impl<'a> Evaluator<'a> {
@@ -103,6 +113,7 @@ impl<'a> Evaluator<'a> {
         match self.eval_block(&func.body, &mut locals, &active_ctx)? {
             Flow::Normal(v) | Flow::Return(v) => Ok(Flow::Normal(v)),
             Flow::Exit(hid, v) => Ok(Flow::Exit(hid, v)),
+            Flow::ProcessExit(code) => Ok(Flow::ProcessExit(code)),
             Flow::Break | Flow::Continue => {
                 Err(Error::new("ループ外での break または continue").at(func.span))
             }
@@ -130,6 +141,7 @@ impl<'a> Evaluator<'a> {
         match self.eval_block(&clos.body, &mut inner_locals, &active_ctx)? {
             Flow::Normal(v) | Flow::Return(v) => Ok(Flow::Normal(v)),
             Flow::Exit(hid, v) => Ok(Flow::Exit(hid, v)),
+            Flow::ProcessExit(code) => Ok(Flow::ProcessExit(code)),
             Flow::Break | Flow::Continue => {
                 Err(Error::new("ループ外での break または continue").at(span))
             }
@@ -182,7 +194,11 @@ impl<'a> Evaluator<'a> {
                     Flow::Normal(_) => {
                         return Err(Error::new("while 条件が bool でない").at(*span));
                     }
-                    other @ (Flow::Break | Flow::Continue | Flow::Return(_) | Flow::Exit(..)) => {
+                    other @ (Flow::Break
+                    | Flow::Continue
+                    | Flow::Return(_)
+                    | Flow::Exit(..)
+                    | Flow::ProcessExit(_)) => {
                         return Ok(other);
                     }
                 };
@@ -192,7 +208,9 @@ impl<'a> Evaluator<'a> {
                 match self.eval_block(body, locals, ctx)? {
                     Flow::Normal(_) | Flow::Continue => {}
                     Flow::Break => return Ok(Flow::Normal(Value::Unit)),
-                    other @ (Flow::Return(_) | Flow::Exit(..)) => return Ok(other),
+                    other @ (Flow::Return(_) | Flow::Exit(..) | Flow::ProcessExit(_)) => {
+                        return Ok(other);
+                    }
                 }
             },
             Stmt::Break { .. } => Ok(Flow::Break),
@@ -243,12 +261,20 @@ impl<'a> Evaluator<'a> {
     ) -> R<Flow> {
         let found = lookup_ctx(ctx, op);
         match found.as_deref() {
-            Some(CtxNode::RootConsole) => {
+            Some(CtxNode::RootConsole) if op.0 == CONSOLE_PRINTLN_OP => {
                 let Some((Value::Str(s), _)) = args.first() else {
                     return Err(Error::new("Console::println には String が必要です").at(span));
                 };
                 self.stdout.push_str(s);
                 self.stdout.push('\n');
+                Ok(Flow::Normal(Value::Unit))
+            }
+            Some(CtxNode::RootConsole) if op.0 == STDERR_EPRINTLN_OP => {
+                let Some((Value::Str(s), _)) = args.first() else {
+                    return Err(Error::new("Stderr::eprintln には String が必要です").at(span));
+                };
+                self.stderr.push_str(s);
+                self.stderr.push('\n');
                 Ok(Flow::Normal(Value::Unit))
             }
             Some(CtxNode::Arm {
@@ -271,6 +297,7 @@ impl<'a> Evaluator<'a> {
                 match self.eval_block(body, &mut arm_locals, outer_ctx)? {
                     Flow::Normal(v) | Flow::Return(v) => Ok(Flow::Normal(v)),
                     Flow::Exit(hid, v) => Ok(Flow::Exit(hid, v)),
+                    Flow::ProcessExit(code) => Ok(Flow::ProcessExit(code)),
                     Flow::Break | Flow::Continue => {
                         Err(Error::new("ハンドラ内での不正なループ脱出").at(span))
                     }
@@ -283,8 +310,13 @@ impl<'a> Evaluator<'a> {
                         hargs.push(value_to_host(self.program, v, rep, span)?);
                     }
                     if let Some(res) = host.call_effect(&op.0, &hargs, span) {
-                        let val = host_to_value(self.program, res?, ret_rep, span)?;
-                        return Ok(Flow::Normal(val));
+                        return match res? {
+                            HostEffectOutcome::Value(hv) => {
+                                let val = host_to_value(self.program, hv, ret_rep, span)?;
+                                Ok(Flow::Normal(val))
+                            }
+                            HostEffectOutcome::Exit(code) => Ok(Flow::ProcessExit(code)),
+                        };
                     }
                 }
                 Err(Error::new(format!("未提供の要求操作: {}", op.0)).at(span))

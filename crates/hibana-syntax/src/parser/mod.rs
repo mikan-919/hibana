@@ -6,6 +6,7 @@
 
 mod decl;
 mod expr;
+mod lambda_with;
 pub(crate) mod quote;
 mod stmt;
 mod types;
@@ -229,12 +230,31 @@ impl<'a> Parser<'a> {
         Ok((name, sp))
     }
 
+    pub(crate) fn expect_member_name(&mut self) -> R<(String, Span)> {
+        match &self.cur().tok {
+            Tok::Ident(s) => {
+                let name = s.clone();
+                let t = self.bump();
+                Ok((name, t.span))
+            }
+            Tok::Kw("exit") => {
+                let t = self.bump();
+                Ok(("exit".into(), t.span))
+            }
+            _ => self.err("識別子が必要です"),
+        }
+    }
+
     pub(crate) fn parse_ident_path_ctx(&mut self) -> R<(Vec<String>, SyntaxContext, Span)> {
         let (first, ctx, start) = self.expect_ident_ctx()?;
         let mut path = vec![first];
         let mut end = start;
-        while !self.cur().nl_before && self.eat_punct("::") {
-            let (seg, sp) = self.expect_ident()?;
+        while !self.cur().nl_before
+            && self.is_punct("::")
+            && matches!(self.peek_tok(1), Tok::Ident(_) | Tok::Kw("exit"))
+        {
+            self.bump();
+            let (seg, sp) = self.expect_member_name()?;
             path.push(seg);
             end = sp;
         }
@@ -305,5 +325,19 @@ test 'sample' {
         assert!(matches!(prog.items[0], Item::Enum(_)));
         assert!(matches!(prog.items[1], Item::Fn(_)));
         assert!(matches!(prog.items[2], Item::Test(_)));
+    }
+
+    #[test]
+    fn parse_v04_typed_ufcs_newline_question_and_cmp_disambiguation() {
+        let src = r#"
+fn main() {
+    let mut x = 42.id<int>()
+    x += '10'.parse_as::<int>()
+        ? { e -> panic(e) }
+    let ok = s.x < b && c > (d)
+}
+"#;
+        let prog = parse(src).unwrap();
+        assert_eq!(prog.items.len(), 1);
     }
 }

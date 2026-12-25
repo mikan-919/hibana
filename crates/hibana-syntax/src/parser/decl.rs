@@ -364,9 +364,9 @@ impl<'a> Parser<'a> {
             }
             Tok::Kw("fn") => {
                 self.bump();
-                let (first_name, _) = self.expect_ident()?;
+                let (first_name, _) = self.expect_member_name()?;
                 let (owner_type, name) = if !self.cur().nl_before && self.eat_punct("::") {
-                    let (mname, _) = self.expect_ident()?;
+                    let (mname, _) = self.expect_member_name()?;
                     (Some(first_name), mname)
                 } else {
                     (None, first_name)
@@ -616,7 +616,7 @@ impl<'a> Parser<'a> {
 
     fn parse_capability_op(&mut self) -> R<CapabilityOpDecl> {
         let start = self.expect_kw("fn")?;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.expect_member_name()?;
         self.expect_punct("(")?;
         if matches!(&self.cur().tok, Tok::Ident(s) if s == "self")
             && matches!(self.peek_tok(1), Tok::Punct("," | ")"))
@@ -651,7 +651,7 @@ impl<'a> Parser<'a> {
 
     fn parse_trait_method(&mut self) -> R<TraitMethodDecl> {
         let start = self.expect_kw("fn")?;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.expect_member_name()?;
         self.expect_punct("(")?;
         let (first_param, _) = self.expect_ident()?;
         if first_param != "self" {
@@ -693,7 +693,7 @@ impl<'a> Parser<'a> {
 
     fn parse_impl_method(&mut self) -> R<ImplMethodDecl> {
         let start = self.expect_kw("fn")?;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.expect_member_name()?;
         self.expect_punct("(")?;
         let (self_param, self_ctx, _) = self.expect_ident_ctx()?;
         let _ = self.eat_punct(",");

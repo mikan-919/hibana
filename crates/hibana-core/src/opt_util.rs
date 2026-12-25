@@ -25,15 +25,23 @@ fn expr_cost(expr: &Expr) -> usize {
     1 + match &expr.kind {
         ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::AsyncYield => 0,
         ExprKind::IntCast { expr: x, .. }
+        | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
         | ExprKind::FloatNeg(x)
+        | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
         | ExprKind::ToString(x)
         | ExprKind::StrChars(x)
         | ExprKind::StrCode(x)
+        | ExprKind::StrCharFromCode { code: x, .. }
         | ExprKind::StrParseInt { s: x, .. }
+        | ExprKind::StrParseFloat { s: x, .. }
+        | ExprKind::StrToUtf8Bytes(x)
+        | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
         | ExprKind::FloatSqrt(x)
         | ExprKind::FloatFloor(x)
+        | ExprKind::FloatCeil(x)
+        | ExprKind::FloatRound(x)
         | ExprKind::RefNew(x)
         | ExprKind::RefGet(x)
         | ExprKind::VecLen(x)
@@ -57,6 +65,11 @@ fn expr_cost(expr: &Expr) -> usize {
         | ExprKind::StrConcat(a, b)
         | ExprKind::StrSplit { s: a, sep: b }
         | ExprKind::StrStartsWith { s: a, prefix: b }
+        | ExprKind::StrEndsWith { s: a, suffix: b }
+        | ExprKind::StrContains { s: a, needle: b }
+        | ExprKind::StrIndexOf {
+            s: a, needle: b, ..
+        }
         | ExprKind::RefSet { cell: a, value: b }
         | ExprKind::VecGet { vec: a, index: b }
         | ExprKind::VecPush { vec: a, elem: b } => expr_cost(a) + expr_cost(b),
@@ -160,15 +173,23 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
         ExprKind::Local(id) => *m = (*m).max(id.0),
         ExprKind::Lit(_) | ExprKind::AsyncYield => {}
         ExprKind::IntCast { expr: x, .. }
+        | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
         | ExprKind::FloatNeg(x)
+        | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
         | ExprKind::ToString(x)
         | ExprKind::StrChars(x)
         | ExprKind::StrCode(x)
+        | ExprKind::StrCharFromCode { code: x, .. }
         | ExprKind::StrParseInt { s: x, .. }
+        | ExprKind::StrParseFloat { s: x, .. }
+        | ExprKind::StrToUtf8Bytes(x)
+        | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
         | ExprKind::FloatSqrt(x)
         | ExprKind::FloatFloor(x)
+        | ExprKind::FloatCeil(x)
+        | ExprKind::FloatRound(x)
         | ExprKind::RefNew(x)
         | ExprKind::RefGet(x)
         | ExprKind::VecLen(x)
@@ -192,6 +213,11 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
         | ExprKind::StrConcat(a, b)
         | ExprKind::StrSplit { s: a, sep: b }
         | ExprKind::StrStartsWith { s: a, prefix: b }
+        | ExprKind::StrEndsWith { s: a, suffix: b }
+        | ExprKind::StrContains { s: a, needle: b }
+        | ExprKind::StrIndexOf {
+            s: a, needle: b, ..
+        }
         | ExprKind::RefSet { cell: a, value: b }
         | ExprKind::VecGet { vec: a, index: b }
         | ExprKind::VecPush { vec: a, elem: b } => {
@@ -466,15 +492,61 @@ fn rename_expr_locals(
             s: Box::new(rename_expr_locals(s, map, alloc)),
             prefix: Box::new(rename_expr_locals(prefix, map, alloc)),
         },
+        ExprKind::StrEndsWith { s, suffix } => ExprKind::StrEndsWith {
+            s: Box::new(rename_expr_locals(s, map, alloc)),
+            suffix: Box::new(rename_expr_locals(suffix, map, alloc)),
+        },
+        ExprKind::StrContains { s, needle } => ExprKind::StrContains {
+            s: Box::new(rename_expr_locals(s, map, alloc)),
+            needle: Box::new(rename_expr_locals(needle, map, alloc)),
+        },
+        ExprKind::StrIndexOf {
+            s,
+            needle,
+            option_enum_id,
+        } => ExprKind::StrIndexOf {
+            s: Box::new(rename_expr_locals(s, map, alloc)),
+            needle: Box::new(rename_expr_locals(needle, map, alloc)),
+            option_enum_id: *option_enum_id,
+        },
         ExprKind::StrChars(x) => ExprKind::StrChars(Box::new(rename_expr_locals(x, map, alloc))),
         ExprKind::StrCode(x) => ExprKind::StrCode(Box::new(rename_expr_locals(x, map, alloc))),
+        ExprKind::StrCharFromCode {
+            code,
+            result_enum_id,
+        } => ExprKind::StrCharFromCode {
+            code: Box::new(rename_expr_locals(code, map, alloc)),
+            result_enum_id: *result_enum_id,
+        },
         ExprKind::StrParseInt { s, result_enum_id } => ExprKind::StrParseInt {
             s: Box::new(rename_expr_locals(s, map, alloc)),
             result_enum_id: *result_enum_id,
         },
+        ExprKind::StrParseFloat { s, result_enum_id } => ExprKind::StrParseFloat {
+            s: Box::new(rename_expr_locals(s, map, alloc)),
+            result_enum_id: *result_enum_id,
+        },
+        ExprKind::StrToUtf8Bytes(x) => {
+            ExprKind::StrToUtf8Bytes(Box::new(rename_expr_locals(x, map, alloc)))
+        }
+        ExprKind::StrFromUtf8Bytes {
+            bytes,
+            result_enum_id,
+        } => ExprKind::StrFromUtf8Bytes {
+            bytes: Box::new(rename_expr_locals(bytes, map, alloc)),
+            result_enum_id: *result_enum_id,
+        },
+        ExprKind::IntToFloat(x) => {
+            ExprKind::IntToFloat(Box::new(rename_expr_locals(x, map, alloc)))
+        }
+        ExprKind::FloatAbs(x) => ExprKind::FloatAbs(Box::new(rename_expr_locals(x, map, alloc))),
         ExprKind::FloatSqrt(x) => ExprKind::FloatSqrt(Box::new(rename_expr_locals(x, map, alloc))),
         ExprKind::FloatFloor(x) => {
             ExprKind::FloatFloor(Box::new(rename_expr_locals(x, map, alloc)))
+        }
+        ExprKind::FloatCeil(x) => ExprKind::FloatCeil(Box::new(rename_expr_locals(x, map, alloc))),
+        ExprKind::FloatRound(x) => {
+            ExprKind::FloatRound(Box::new(rename_expr_locals(x, map, alloc)))
         }
         ExprKind::VecLit { elem_rep, elems } => ExprKind::VecLit {
             elem_rep: elem_rep.clone(),
@@ -650,15 +722,23 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
         }
         ExprKind::Lit(_) | ExprKind::AsyncYield => {}
         ExprKind::IntCast { expr: x, .. }
+        | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
         | ExprKind::FloatNeg(x)
+        | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
         | ExprKind::ToString(x)
         | ExprKind::StrChars(x)
         | ExprKind::StrCode(x)
+        | ExprKind::StrCharFromCode { code: x, .. }
         | ExprKind::StrParseInt { s: x, .. }
+        | ExprKind::StrParseFloat { s: x, .. }
+        | ExprKind::StrToUtf8Bytes(x)
+        | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
         | ExprKind::FloatSqrt(x)
         | ExprKind::FloatFloor(x)
+        | ExprKind::FloatCeil(x)
+        | ExprKind::FloatRound(x)
         | ExprKind::RefNew(x)
         | ExprKind::RefGet(x)
         | ExprKind::VecLen(x)
@@ -682,6 +762,11 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
         | ExprKind::StrConcat(a, b)
         | ExprKind::StrSplit { s: a, sep: b }
         | ExprKind::StrStartsWith { s: a, prefix: b }
+        | ExprKind::StrEndsWith { s: a, suffix: b }
+        | ExprKind::StrContains { s: a, needle: b }
+        | ExprKind::StrIndexOf {
+            s: a, needle: b, ..
+        }
         | ExprKind::RefSet { cell: a, value: b }
         | ExprKind::VecGet { vec: a, index: b }
         | ExprKind::VecPush { vec: a, elem: b } => {

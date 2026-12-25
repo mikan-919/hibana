@@ -7,11 +7,11 @@ use crate::traits::check_overlapping_impls;
 use crate::try_fail::{
     auto_caught_fail_error_ty, wrap_auto_fail_handler, wrap_root_fail_panic_handler,
 };
-use crate::ty::{EffectInst, MonoTypeKey, SubstEnv, Ty, collect_type_facts};
+use crate::ty::{CanonTy, EffectInst, SubstEnv, Ty, collect_type_facts};
 use hibana_core::{CmpOp, Expr, FnId, Function, HandlerId, LocalId, Param, PhysicalRep, Program};
 use hibana_hir::{
-    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, ENTRY_MODULE, HirEffectItem,
-    HirFnId, HirLocalId, HirProgram, HirType, HirWithReq, TraitId,
+    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT,
+    ENTRY_MODULE, HirEffectItem, HirFnId, HirLocalId, HirProgram, HirType, HirWithReq, TraitId,
 };
 use hibana_span::{R, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -159,6 +159,7 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                             || cx.hir.env_trait == Some(TraitId(eff.trait_id)));
                     let is_fail_cap = eff.trait_id == BUILTIN_FAIL_TRAIT.0;
                     if eff.trait_id != BUILTIN_CONSOLE_TRAIT.0
+                        && eff.trait_id != BUILTIN_STDERR_TRAIT.0
                         && eff.trait_id != BUILTIN_ASYNC_TRAIT.0
                         && !is_build_cap
                         && !is_env_fs_cap
@@ -174,7 +175,9 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
             }
             if opts.library_exports.contains(&hir_fn_id) {
                 for eff in &effects {
-                    if eff.trait_id != BUILTIN_CONSOLE_TRAIT.0 {
+                    if eff.trait_id != BUILTIN_CONSOLE_TRAIT.0
+                        && eff.trait_id != BUILTIN_STDERR_TRAIT.0
+                    {
                         let tname = cx.trait_name(TraitId(eff.trait_id));
                         return cx.err(
                             format!(
@@ -192,6 +195,10 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                 let mut root_effs = effects.clone();
                 root_effs.insert(EffectInst {
                     trait_id: BUILTIN_CONSOLE_TRAIT.0,
+                    type_args: Vec::new(),
+                });
+                root_effs.insert(EffectInst {
+                    trait_id: BUILTIN_STDERR_TRAIT.0,
                     type_args: Vec::new(),
                 });
                 root_effs.insert(EffectInst {
@@ -226,10 +233,9 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
             };
 
             if let Some(ref err_ty) = auto_catch_err_ty {
-                let err_rep = cx.physical_rep_of_ty(err_ty, &[])?;
                 body_allowed.insert(EffectInst {
                     trait_id: BUILTIN_FAIL_TRAIT.0,
-                    type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                    type_args: vec![CanonTy::from_ty(err_ty)],
                 });
             }
 
@@ -347,10 +353,9 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
             }
             let mut body_allowed = inferred_effs.clone();
             if let Some(ref err_ty) = auto_catch {
-                let err_rep = cx.physical_rep_of_ty(err_ty, &[])?;
                 body_allowed.insert(EffectInst {
                     trait_id: BUILTIN_FAIL_TRAIT.0,
-                    type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                    type_args: vec![CanonTy::from_ty(err_ty)],
                 });
             }
             let named_aliases = extract_named_aliases(&m.effects);
@@ -465,10 +470,9 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
             }
             let mut body_allowed = inferred_effs.clone();
             if let Some(ref err_ty) = auto_catch {
-                let err_rep = cx.physical_rep_of_ty(err_ty, &[])?;
                 body_allowed.insert(EffectInst {
                     trait_id: BUILTIN_FAIL_TRAIT.0,
-                    type_args: vec![MonoTypeKey::from_ty_and_rep(err_ty, &err_rep)],
+                    type_args: vec![CanonTy::from_ty(err_ty)],
                 });
             }
             let named_aliases = extract_named_aliases(&tm.effects);
@@ -626,37 +630,47 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     pub fn require_effect_inst(&mut self, eff: &EffectInst, span: Span) -> R<()> {
         if eff.trait_id == BUILTIN_FAIL_TRAIT.0 {
-            if let Some(mk) = eff.type_args.first()
-                && let Some(err_ty) = crate::closure::recover_ty_from_mono_key(mk)
-            {
-                return self.require_fail_with_error_ty(&err_ty, span);
+            if let Some(ct) = eff.type_args.first() {
+                return self.require_fail_with_error_ty(&ct.to_ty(), span);
             }
             if self.allow_any_fail {
                 return Ok(());
             }
         }
+        if !eff.type_args.is_empty() {
+            let matched = self.allowed_effects.iter().any(|e| {
+                e.trait_id == eff.trait_id
+                    && (e.type_args.is_empty() || e.type_args == eff.type_args)
+            });
+            if !matched {
+                let disp = self.g.effect_inst_display(eff);
+                return self
+                    .g
+                    .err(format!("要求 {disp} が宣言または提供されていません"), span);
+            }
+            return Ok(());
+        }
         self.require_effect(TraitId(eff.trait_id), None, span)
     }
 
     pub fn require_fail_with_error_ty(&mut self, err_ty: &Ty, span: Span) -> R<()> {
-        let base_err = err_ty.unrefine().clone();
+        let base_err = err_ty.deep_unrefine();
+        let want_canon = CanonTy::from_ty(&base_err);
         if !self
             .recorded_fails
             .iter()
-            .any(|t| t.unrefine() == &base_err)
+            .any(|t| CanonTy::from_ty(t) == want_canon)
         {
             self.recorded_fails.push(base_err.clone());
         }
         if self.allow_any_fail {
             return Ok(());
         }
-        let err_rep = self.g.physical_rep_of_ty(&base_err, &self.facts)?;
-        let want_key = MonoTypeKey::from_ty_and_rep(&base_err, &err_rep);
         let mut matched_any_fail = false;
         for eff in &self.allowed_effects {
             if eff.trait_id == BUILTIN_FAIL_TRAIT.0 {
                 matched_any_fail = true;
-                if eff.type_args.is_empty() || eff.type_args[0] == want_key {
+                if eff.type_args.is_empty() || eff.type_args[0] == want_canon {
                     return Ok(());
                 }
             }

@@ -11,6 +11,7 @@ use hibana_span::{R, Span};
 
 mod async_plan;
 mod expr;
+mod expr_control;
 mod runtime;
 
 use async_plan::AsyncPlan;
