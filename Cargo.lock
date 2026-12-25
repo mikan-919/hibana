@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "hibana"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-check",
  "hibana-core",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "hibana-check"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-core",
  "hibana-hir",
@@ -29,14 +29,14 @@ dependencies = [
 
 [[package]]
 name = "hibana-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-span",
 ]
 
 [[package]]
 name = "hibana-eval"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-core",
  "hibana-span",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "hibana-hir"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-span",
  "hibana-syntax",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "hibana-js"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-core",
  "hibana-eval",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "hibana-native"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-core",
  "hibana-span",
@@ -69,18 +69,18 @@ dependencies = [
 
 [[package]]
 name = "hibana-span"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "hibana-syntax"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-span",
 ]
 
 [[package]]
 name = "hibana-wasm"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hibana-core",
  "hibana-span",

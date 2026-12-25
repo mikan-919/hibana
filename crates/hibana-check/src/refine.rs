@@ -580,9 +580,6 @@ impl<'a> GlobalCtx<'a> {
                 )
             }
             (PhysicalRep::Struct(fsid), PhysicalRep::Struct(tsid)) => {
-                let Some(fdef) = self.core_structs.iter().find(|s| s.id == *fsid).cloned() else {
-                    return expr;
-                };
                 let Some(tdef) = self.core_structs.iter().find(|s| s.id == *tsid).cloned() else {
                     return expr;
                 };
@@ -601,53 +598,10 @@ impl<'a> GlobalCtx<'a> {
                         span,
                     );
                 }
-                let tmp = self.fresh_core_local();
-                let mut fields = Vec::with_capacity(tdef.fields.len());
-                for (i, ((_, frep), (_, trep))) in fdef.fields.iter().zip(&tdef.fields).enumerate()
-                {
-                    let fg = Expr::new(
-                        ExprKind::FieldGet {
-                            base: Box::new(Expr::new(
-                                ExprKind::Local(tmp),
-                                PhysicalRep::Struct(*fsid),
-                                span,
-                            )),
-                            struct_id: *fsid,
-                            field_index: i,
-                        },
-                        frep.clone(),
-                        span,
-                    );
-                    fields.push(self.coerce_expr_rep(fg, trep, span));
-                }
-                Expr::new(
-                    ExprKind::Block(Block {
-                        stmts: vec![Stmt::Let {
-                            id: tmp,
-                            name: "$scast".into(),
-                            mutable: false,
-                            rep: PhysicalRep::Struct(*fsid),
-                            init: expr,
-                            span,
-                        }],
-                        tail: Some(Box::new(Expr::new(
-                            ExprKind::StructLit {
-                                struct_id: *tsid,
-                                fields,
-                            },
-                            target_rep.clone(),
-                            span,
-                        ))),
-                        rep: target_rep.clone(),
-                    }),
-                    target_rep.clone(),
-                    span,
-                )
+                let fsid_val = *fsid;
+                self.coerce_struct_via_helper(expr, fsid_val, *tsid, span)
             }
             (PhysicalRep::Enum(feid), PhysicalRep::Enum(teid)) => {
-                let Some(fdef) = self.core_enums.iter().find(|e| e.id == *feid).cloned() else {
-                    return expr;
-                };
                 let Some(tdef) = self.core_enums.iter().find(|e| e.id == *teid).cloned() else {
                     return expr;
                 };
@@ -673,44 +627,8 @@ impl<'a> GlobalCtx<'a> {
                         span,
                     );
                 }
-                let mut arms = Vec::with_capacity(fdef.variants.len());
-                for (vidx, (fv, tv)) in fdef.variants.iter().zip(&tdef.variants).enumerate() {
-                    let mut bindings = Vec::with_capacity(fv.fields.len());
-                    let mut rebuilt = Vec::with_capacity(tv.fields.len());
-                    for (frep, trep) in fv.fields.iter().zip(&tv.fields) {
-                        let bid = self.fresh_core_local();
-                        bindings.push((Some(bid), frep.clone()));
-                        let loc = Expr::new(ExprKind::Local(bid), frep.clone(), span);
-                        rebuilt.push(self.coerce_expr_rep(loc, trep, span));
-                    }
-                    arms.push(hibana_core::TagArm {
-                        variant_index: vidx,
-                        bindings,
-                        body: Block {
-                            stmts: Vec::new(),
-                            tail: Some(Box::new(Expr::new(
-                                ExprKind::EnumLit {
-                                    enum_id: *teid,
-                                    variant_index: vidx,
-                                    fields: rebuilt,
-                                },
-                                target_rep.clone(),
-                                span,
-                            ))),
-                            rep: target_rep.clone(),
-                        },
-                    });
-                }
-                Expr::new(
-                    ExprKind::SwitchTag {
-                        scrutinee: Box::new(expr),
-                        enum_id: *feid,
-                        arms,
-                        default: None,
-                    },
-                    target_rep.clone(),
-                    span,
-                )
+                let feid_val = *feid;
+                self.coerce_enum_via_helper(expr, feid_val, *teid, span)
             }
             (
                 PhysicalRep::Fn {

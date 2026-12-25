@@ -1,10 +1,12 @@
 //! トレイト制約判定・関連関数およびトレイトメソッド解決・単一化パターン照合・重複 `impl` 検査。
 
 use crate::decl::{GlobalCtx, MonoFnSig, MonoJob};
-use crate::ty::{MonoTypeKey, SubstEnv, Ty};
+use crate::ty::{CanonTy, MonoTypeKey, SubstEnv, Ty};
 use hibana_hir::{AssocOwner, HirProgram, HirType, HirTypeKind, TraitId};
 use hibana_span::{Error, R, Span};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+type TraitVisitKey = (CanonTy, TraitId, Vec<CanonTy>);
 
 impl<'a> GlobalCtx<'a> {
     /// 型 `target` がトレイト制約 `trait_id<trait_args>`（および親トレイト制約）を満たすか判定する。
@@ -13,6 +15,40 @@ impl<'a> GlobalCtx<'a> {
         target: &Ty,
         trait_id: TraitId,
         trait_args: &[Ty],
+    ) -> R<bool> {
+        let mut visiting = HashSet::new();
+        self.satisfies_trait_bound_inner(target, trait_id, trait_args, &mut visiting)
+    }
+
+    fn satisfies_trait_bound_inner(
+        &mut self,
+        target: &Ty,
+        trait_id: TraitId,
+        trait_args: &[Ty],
+        visiting: &mut HashSet<TraitVisitKey>,
+    ) -> R<bool> {
+        let key = (
+            CanonTy::from_ty(target.unrefine()),
+            trait_id,
+            trait_args
+                .iter()
+                .map(|t| CanonTy::from_ty(t.unrefine()))
+                .collect(),
+        );
+        if !visiting.insert(key.clone()) {
+            return Ok(true);
+        }
+        let res = self.satisfies_trait_bound_uncached(target, trait_id, trait_args, visiting);
+        visiting.remove(&key);
+        res
+    }
+
+    fn satisfies_trait_bound_uncached(
+        &mut self,
+        target: &Ty,
+        trait_id: TraitId,
+        trait_args: &[Ty],
+        visiting: &mut HashSet<TraitVisitKey>,
     ) -> R<bool> {
         let htr = self.traits_hir[&trait_id];
         for imp in &self.hir.impls {
@@ -44,7 +80,7 @@ impl<'a> GlobalCtx<'a> {
                     for ba in &b.type_args {
                         bargs.push(self.resolve_type(ba, &subst, None, &HashMap::new())?);
                     }
-                    if !self.satisfies_trait_bound(&bound_ty, b.trait_id, &bargs)? {
+                    if !self.satisfies_trait_bound_inner(&bound_ty, b.trait_id, &bargs, visiting)? {
                         bounds_ok = false;
                         break;
                     }
@@ -71,7 +107,7 @@ impl<'a> GlobalCtx<'a> {
                         &HashMap::new(),
                     )?);
                 }
-                if !self.satisfies_trait_bound(target, sb.trait_id, &sb_args)? {
+                if !self.satisfies_trait_bound_inner(target, sb.trait_id, &sb_args, visiting)? {
                     supers_ok = false;
                     break;
                 }
