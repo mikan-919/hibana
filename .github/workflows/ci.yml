@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format, Clippy, Docs, Zero-Dep & Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify rustdoc builds without warnings
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+      - name: Verify zero external crate dependencies
+        run: |
+          pkgs=$(sed -n 's/^name = "\(.*\)"$/\1/p' Cargo.lock)
+          test -n "$pkgs"
+          bad=$(printf '%s\n' "$pkgs" | grep -Ev '^hibana(-[a-z0-9_]+)?$' || true)
+          if [ -n "$bad" ]; then
+            echo "External crate dependencies found in Cargo.lock:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+      - run: sh -n install.sh
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Ensure binutils (objdump) on Ubuntu
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v objdump >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq binutils
+          fi
+          objdump --version
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - name: Smoke test release binary (hibana test & hibana build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="./target/release/hibana"
+          if [ -f "./target/release/hibana.exe" ]; then
+            BIN="./target/release/hibana.exe"
+          fi
+          "$BIN" --version
+          "$BIN" test examples/first.hb
+          "$BIN" build examples/first.hb
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            test -f examples/first.exe
+            ./examples/first.exe >/dev/null
+            rm -f examples/first.exe
+          elif [ "${RUNNER_OS}" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+            test -x examples/first
+            ./examples/first >/dev/null
+            rm -f examples/first
+          else
+            test -f examples/first
+            rm -f examples/first
+          fi

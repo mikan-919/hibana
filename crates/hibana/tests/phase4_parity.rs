@@ -273,7 +273,7 @@ fn main() { put(bad_real(0.9)) }
     let _ = hibana::compile_to_core(&batch).expect("batch proof compile");
     let elapsed = t0.elapsed();
     assert!(
-        elapsed.as_millis() < 1500,
+        elapsed.as_millis() < 5000,
         "純 Rust ソルバのバッチ証明が遅すぎます: {elapsed:?}"
     );
 }

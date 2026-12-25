@@ -30,13 +30,47 @@ fn main() {
 }
 ```
 
-## CLI と実行方法
+## インストール
 
-Nix の flake で開発環境（Rust ツールチェーンと検証用 Node.js のみ。外部 C/C++ ライブラリ不要）を用意します。
+### ワンライナー（Linux / macOS: `x86_64`・`arm64`）
+
+GitHub Releases からホスト環境向けのプリビルドバイナリと `SHA256SUMS.txt` を取得し、SHA-256 照合を行った上で `${HIBANA_INSTALL_DIR:-$HOME/.local/bin}/hibana` に配置します。
 
 ```sh
-nix develop -c cargo build --release
+curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | sh
 
+# バージョンまたは配置先を指定する場合
+curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.3.0 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+### GitHub Releases（Windows `.exe` / Linux / macOS）
+
+[GitHub Releases](https://github.com/mikan-919/hibana/releases) から各環境向けのアーカイブ（および `SHA256SUMS.txt`）を直接取得できます。
+
+- Linux (`x86_64` / `aarch64`): `hibana-x86_64-unknown-linux-gnu.tar.gz`, `hibana-aarch64-unknown-linux-gnu.tar.gz`
+- macOS (`x86_64` / Apple Silicon `aarch64`): `hibana-x86_64-apple-darwin.tar.gz`, `hibana-aarch64-apple-darwin.tar.gz`
+- Windows (`x86_64`): `hibana-x86_64-pc-windows-msvc.zip`（展開した `hibana.exe` を `PATH` の通ったディレクトリに配置）
+
+### Nix Flake
+
+```sh
+nix run github:mikan-919/hibana -- --version
+nix profile install github:mikan-919/hibana
+```
+
+### ソースからのビルド
+
+外部 C/C++ ライブラリや外部 Rust クレートへの依存はないため、Rust 2024 対応ツールチェーンのみでビルドできます。
+
+```sh
+cargo install --git https://github.com/mikan-919/hibana --locked hibana
+# または Nix 開発シェルを使用
+nix develop -c cargo build --release --locked
+```
+
+## CLI と実行方法
+
+```sh
 # 実行・検査・テスト・整形・AI向け説明書
 hibana instruction                       # AI エージェント向け Quickstart & トピック目次
 hibana instruction refine effects        # 必要なトピックだけ段階表示（all / --skill-md 対応）
@@ -46,11 +80,11 @@ hibana test tests/programs/stdlib/stdlib.hb
 hibana fmt examples/first.hb
 
 # マルチターゲットビルド（外部リンカ不要）
-hibana build examples/first.hb                           # ホスト OS ネイティブ実行ファイル
-hibana build examples/first.hb -t linux-x64 -o dist/app  # Linux x86-64 静的 ELF64
+hibana build examples/first.hb                                # ホスト OS ネイティブ実行ファイル
+hibana build examples/first.hb -t linux-x64 -o dist/app       # Linux x86-64 静的 ELF64
 hibana build examples/first.hb -t windows-x64 -o dist/app.exe # Windows x86-64 PE32+ .exe
-hibana build examples/first.hb -t js -o dist/app.mjs     # JavaScript (ESM)
-hibana build examples/first.hb -t wasm -o dist/app.wasm  # WebAssembly (+ --exports で .mjs/.d.mts/.abi.json 同梱)
+hibana build examples/first.hb -t js -o dist/app.mjs          # JavaScript (ESM)
+hibana build examples/first.hb -t wasm -o dist/app.wasm       # WebAssembly (+ --exports で .mjs/.d.mts/.abi.json 同梱)
 ```
 
 ## ワークスペース構成（`crates/`）
