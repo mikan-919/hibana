@@ -88,8 +88,9 @@ const KEYWORDS: &[&str] = &[
 ];
 
 const PUNCTS: &[&str] = &[
-    "::", "->", "..", "**", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", "[", "]", ",",
-    ";", ":", ".", "=", "<", ">", "+", "-", "*", "/", "%", "!", "?", "~", "|", "$", "@",
+    "::", "->", "..", "**", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "(",
+    ")", "{", "}", "[", "]", ",", ";", ":", ".", "=", "<", ">", "+", "-", "*", "/", "%", "!", "?",
+    "~", "|", "$", "@",
 ];
 
 #[derive(Clone, Copy)]
@@ -218,11 +219,13 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        let mut is_float = false;
         if !after_dot
             && self.peek() == Some('.')
             && self.peek2() != Some('.')
             && self.peek2().is_some_and(|c| c.is_ascii_digit())
         {
+            is_float = true;
             self.bump();
             raw.push('.');
             while let Some(c) = self.peek() {
@@ -235,6 +238,31 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
+        }
+        if !after_dot && matches!(self.peek(), Some('e' | 'E')) {
+            is_float = true;
+            raw.push(self.bump().unwrap());
+            if matches!(self.peek(), Some('+' | '-')) {
+                raw.push(self.bump().unwrap());
+            }
+            let mut exp_digits = 0usize;
+            while let Some(c) = self.peek() {
+                if c.is_ascii_digit() {
+                    raw.push(c);
+                    exp_digits += 1;
+                    self.bump();
+                } else if c == '_' {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            if exp_digits == 0 {
+                return Err(Error::new("浮動小数点リテラルの指数部に数字がありません")
+                    .at(self.current_span(s)));
+            }
+        }
+        if is_float {
             let f: f64 = raw
                 .parse()
                 .map_err(|_| Error::new("浮動小数点数が不正").at(self.current_span(s)))?;
@@ -486,5 +514,21 @@ mod tests {
         assert!(toks[1].gap_before);
         assert!(toks.iter().any(|t| t.tok == Tok::Punct("**")));
         assert!(toks.iter().any(|t| t.tok == Tok::Punct("?")));
+    }
+
+    #[test]
+    fn lex_scientific_floats_and_compound_assign() {
+        let toks = lex("1e-3 1E6 2.5e+4 1_000e-2 0x1e x += 1 y -= 2 z *= 3 w /= 4 r %= 5").unwrap();
+        assert_eq!(toks[0].tok, Tok::Float(1e-3));
+        assert_eq!(toks[1].tok, Tok::Float(1e6));
+        assert_eq!(toks[2].tok, Tok::Float(2.5e4));
+        assert_eq!(toks[3].tok, Tok::Float(10.0));
+        assert_eq!(toks[4].tok, Tok::Int(0x1e));
+        assert!(toks.iter().any(|t| t.tok == Tok::Punct("+=")));
+        assert!(toks.iter().any(|t| t.tok == Tok::Punct("%=")));
+        assert!(lex("1e").is_err());
+        assert!(lex("1e+").is_err());
+        assert!(lex("2.5e-").is_err());
+        assert!(lex("1e999").is_err());
     }
 }

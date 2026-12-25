@@ -31,17 +31,27 @@ pub struct RuntimeFnIds {
     pub fdiv: u32,
     pub fsqrt: u32,
     pub ffloor: u32,
+    pub fceil: u32,
+    pub fround: u32,
     pub find_ctx: u32,
     pub root_println: u32,
+    pub root_eprintln: u32,
     pub str_eq: u32,
     pub str_cmp: u32,
     pub str_cat: u32,
     pub utf8_len: u32,
     pub str_slice: u32,
     pub str_starts_with: u32,
+    pub str_ends_with: u32,
+    pub str_contains: u32,
+    pub str_index_of: u32,
     pub str_split: u32,
     pub str_code: u32,
+    pub char_from_code: u32,
     pub parse_int: u32,
+    pub parse_float: u32,
+    pub str_to_utf8_bytes: u32,
+    pub str_from_utf8_bytes: u32,
     pub i64_str: u32,
     pub quote_str: u32,
     pub show_any: u32,
@@ -800,6 +810,7 @@ pub(crate) fn emit_load_vec_elem_as_i64(
         .if_(BlockType::Val(ValType::I64));
     {
         f.local_get(vec_local)
+            .i32_load(8)
             .local_get(idx_local)
             .op(0x6A)
             .i32_load8_u(8)
@@ -817,6 +828,7 @@ pub(crate) fn emit_load_vec_elem_as_i64(
             .if_(BlockType::Val(ValType::I64));
         {
             f.local_get(vec_local)
+                .i32_load(8)
                 .local_get(idx_local)
                 .i32_const(8)
                 .op(0x6C)
@@ -826,6 +838,7 @@ pub(crate) fn emit_load_vec_elem_as_i64(
         f.else_();
         {
             f.local_get(vec_local)
+                .i32_load(8)
                 .local_get(idx_local)
                 .i32_const(4)
                 .op(0x6C)

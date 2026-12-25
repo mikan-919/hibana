@@ -1,4 +1,4 @@
-//! 純粋構造プリミティブ（`len`, `push`, `set_at`, `to_string`, `panic`）と実行時 `refine<T>(v)` 展開。
+//! 純粋構造プリミティブ（`len`, `push`, `set_at`, `to_string`, `panic`, `Ref`, `Async`, `parallel`）の型検査。
 
 use crate::mono::{CheckedExpr, FnChecker};
 use crate::refine::cast_expr_rep;
@@ -211,173 +211,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             BuiltinCall::Refine(target_hty) => {
                 self.check_runtime_refine(target_hty, &args[0], span)
             }
-            BuiltinCall::StrSplit => {
-                if args.len() != 2 {
-                    return self.g.err("split の引数は 2 個です", span);
-                }
-                let cs = self.check_expr(&args[0], Some(&Ty::Str))?;
-                let s_core = self.coerce_to(cs, &Ty::Str, &PhysicalRep::Str, args[0].span)?;
-                let csep = self.check_expr(&args[1], Some(&Ty::Str))?;
-                let sep_core = self.coerce_to(csep, &Ty::Str, &PhysicalRep::Str, args[1].span)?;
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::StrSplit {
-                            s: Box::new(s_core),
-                            sep: Box::new(sep_core),
-                        },
-                        PhysicalRep::Vec(Box::new(PhysicalRep::Str)),
-                        span,
-                    ),
-                    ty: Ty::Vec(Box::new(Ty::Str)),
-                    sym: self.g.fresh_opaque(),
-                })
-            }
-            BuiltinCall::StrStartsWith => {
-                if args.len() != 2 {
-                    return self.g.err("starts_with の引数は 2 個です", span);
-                }
-                let cs = self.check_expr(&args[0], Some(&Ty::Str))?;
-                let s_core = self.coerce_to(cs, &Ty::Str, &PhysicalRep::Str, args[0].span)?;
-                let cp = self.check_expr(&args[1], Some(&Ty::Str))?;
-                let p_core = self.coerce_to(cp, &Ty::Str, &PhysicalRep::Str, args[1].span)?;
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::StrStartsWith {
-                            s: Box::new(s_core),
-                            prefix: Box::new(p_core),
-                        },
-                        PhysicalRep::Bool,
-                        span,
-                    ),
-                    ty: Ty::Bool,
-                    sym: self.g.fresh_opaque(),
-                })
-            }
-            BuiltinCall::StrSlice => {
-                if args.len() != 3 {
-                    return self.g.err("slice の引数は 3 個です", span);
-                }
-                let cs = self.check_expr(&args[0], Some(&Ty::Str))?;
-                let s_core = self.coerce_to(cs, &Ty::Str, &PhysicalRep::Str, args[0].span)?;
-                let ci = self.check_expr(&args[1], Some(&Ty::Int))?;
-                let i_core =
-                    self.coerce_to(ci, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), args[1].span)?;
-                let cj = self.check_expr(&args[2], Some(&Ty::Int))?;
-                let j_core =
-                    self.coerce_to(cj, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), args[2].span)?;
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::StrSlice {
-                            s: Box::new(s_core),
-                            start: Box::new(i_core),
-                            end: Box::new(j_core),
-                        },
-                        PhysicalRep::Str,
-                        span,
-                    ),
-                    ty: Ty::Str,
-                    sym: self.g.fresh_opaque(),
-                })
-            }
-            BuiltinCall::StrChars => {
-                if args.len() != 1 {
-                    return self.g.err("chars の引数は 1 個です", span);
-                }
-                let cs = self.check_expr(&args[0], Some(&Ty::Str))?;
-                let s_sym = cs.sym.clone();
-                let s_core = self.coerce_to(cs, &Ty::Str, &PhysicalRep::Str, args[0].span)?;
-                let res_sym = self.g.fresh_opaque();
-                self.facts.push(SymTerm::cmp(
-                    CmpOp::Eq,
-                    SymTerm::Len(Rc::new(res_sym.clone())),
-                    SymTerm::Len(Rc::new(s_sym)),
-                ));
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::StrChars(Box::new(s_core)),
-                        PhysicalRep::Vec(Box::new(PhysicalRep::Str)),
-                        span,
-                    ),
-                    ty: Ty::Vec(Box::new(Ty::Str)),
-                    sym: res_sym,
-                })
-            }
-            BuiltinCall::StrCode => {
-                if args.len() != 1 {
-                    return self.g.err("code の引数は 1 個です", span);
-                }
-                let cs = self.check_expr(&args[0], Some(&Ty::Str))?;
-                let s_core = self.coerce_to(cs, &Ty::Str, &PhysicalRep::Str, args[0].span)?;
-                let sym = self.g.fresh_opaque();
-                self.facts
-                    .push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(-1), sym.clone()));
-                self.facts
-                    .push(SymTerm::cmp(CmpOp::Le, sym.clone(), SymTerm::Int(0x10FFFF)));
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::StrCode(Box::new(s_core)),
-                        PhysicalRep::Int(IntRep::Int32),
-                        span,
-                    ),
-                    ty: Ty::Int,
-                    sym,
-                })
-            }
-            BuiltinCall::StrParseInt => {
-                if args.len() != 1 {
-                    return self.g.err("parse_int の引数は 1 個です", span);
-                }
-                let cs = self.check_expr(&args[0], Some(&Ty::Str))?;
-                let s_core = self.coerce_to(cs, &Ty::Str, &PhysicalRep::Str, args[0].span)?;
-                let res_enum = self.g.hir.result_enum;
-                let res_targs = vec![Ty::Int, Ty::Str];
-                let mono_res = self.g.ensure_mono_enum(res_enum, &res_targs)?;
-                let res_rep = PhysicalRep::Enum(mono_res.core_id);
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::StrParseInt {
-                            s: Box::new(s_core),
-                            result_enum_id: mono_res.core_id,
-                        },
-                        res_rep,
-                        span,
-                    ),
-                    ty: Ty::Enum(res_enum, res_targs),
-                    sym: self.g.fresh_opaque(),
-                })
-            }
-            BuiltinCall::FloatSqrt => {
-                if args.len() != 1 {
-                    return self.g.err("sqrt の引数は 1 個です", span);
-                }
-                let cx = self.check_expr(&args[0], Some(&Ty::Float))?;
-                let x_core = self.coerce_to(cx, &Ty::Float, &PhysicalRep::Float64, args[0].span)?;
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::FloatSqrt(Box::new(x_core)),
-                        PhysicalRep::Float64,
-                        span,
-                    ),
-                    ty: Ty::Float,
-                    sym: self.g.fresh_opaque(),
-                })
-            }
-            BuiltinCall::FloatFloor => {
-                if args.len() != 1 {
-                    return self.g.err("floor の引数は 1 個です", span);
-                }
-                let cx = self.check_expr(&args[0], Some(&Ty::Float))?;
-                let x_core = self.coerce_to(cx, &Ty::Float, &PhysicalRep::Float64, args[0].span)?;
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::FloatFloor(Box::new(x_core)),
-                        PhysicalRep::Int(IntRep::Int64),
-                        span,
-                    ),
-                    ty: Ty::Int,
-                    sym: self.g.fresh_opaque(),
-                })
-            }
             BuiltinCall::RefNew => {
                 if args.len() != 1 {
                     return self.g.err("Ref::new の引数は 1 個です", span);
@@ -392,7 +225,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let c = self.coerce_to(cv, et, &erep, args[0].span)?;
                     (et.clone(), erep, c)
                 } else {
-                    // 型注釈なしの `Ref::new(0)` は将来の任意整数書き込みを許すよう基底型 `int`（`Int64`）を既定にする
                     let base = cv.ty.unrefine().clone();
                     let rep = self.g.physical_rep_of_ty(&base, &self.facts)?;
                     let c = cast_expr_rep(cv.core, &rep, args[0].span);
@@ -421,7 +253,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let PhysicalRep::Ref(inner_rep) = cr.core.rep.clone() else {
                     return self.g.err("内部エラー: Ref の物理表現が不正", span);
                 };
-                // `r.get()` は副作用で値が変わるため毎回新しい不透明記号項を割り当てるが、Ref<T> の不変性により T の細分化条件は常に成立する
                 let sym = self.g.fresh_opaque();
                 collect_type_facts(&inner_ty, &sym, &mut self.facts);
                 Ok(CheckedExpr {
@@ -605,6 +436,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 })
             }
             BuiltinCall::Extern(ext_id) => self.check_extern_builtin(*ext_id, args, span),
+            other => self.check_str_math_builtin(other, args, span),
         }
     }
 

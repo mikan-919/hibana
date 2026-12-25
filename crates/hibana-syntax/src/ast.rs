@@ -492,6 +492,7 @@ pub enum ExprKind {
     MethodCall {
         receiver: Box<Expr>,
         method: String,
+        type_args: Vec<TypeExpr>,
         args: Vec<Expr>,
     },
     StructLit {

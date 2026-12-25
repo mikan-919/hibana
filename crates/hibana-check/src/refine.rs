@@ -4,7 +4,8 @@ use crate::decl::GlobalCtx;
 use crate::smt::SymTerm;
 use crate::ty::{Ty, collect_type_facts};
 use hibana_core::{
-    Block, CmpOp, Expr, ExprKind, IntBinOp, IntRep, Lit, LocalId, OverflowMode, PhysicalRep, Stmt,
+    Block, CmpOp, Expr, ExprKind, IntBinOp, IntRep, Lit, LocalId, OverflowMode, Param, PhysicalRep,
+    Stmt,
 };
 use hibana_span::{Error, R, Span};
 
@@ -706,6 +707,57 @@ impl<'a> GlobalCtx<'a> {
                         enum_id: *feid,
                         arms,
                         default: None,
+                    },
+                    target_rep.clone(),
+                    span,
+                )
+            }
+            (
+                PhysicalRep::Fn {
+                    params: fp,
+                    ret: fr,
+                    ..
+                },
+                PhysicalRep::Fn {
+                    params: tp,
+                    ret: tr,
+                    takes_ctx: tc,
+                },
+            ) if fp.len() == tp.len() => {
+                let src_rep = expr.rep.clone();
+                let fn_cap = self.fresh_core_local();
+                let mut params = Vec::with_capacity(tp.len());
+                let mut args = Vec::with_capacity(tp.len());
+                for (i, (f_prep, t_prep)) in fp.iter().zip(tp).enumerate() {
+                    let pid = self.fresh_core_local();
+                    params.push(Param {
+                        id: pid,
+                        name: format!("$fp{i}"),
+                        rep: t_prep.clone(),
+                    });
+                    let arg_loc = Expr::new(ExprKind::Local(pid), t_prep.clone(), span);
+                    args.push(self.coerce_expr_rep(arg_loc, f_prep, span));
+                }
+                let call = Expr::new(
+                    ExprKind::CallIndirect {
+                        callee: Box::new(Expr::new(ExprKind::Local(fn_cap), src_rep.clone(), span)),
+                        args,
+                    },
+                    (**fr).clone(),
+                    span,
+                );
+                let coerced_ret = self.coerce_expr_rep(call, tr, span);
+                Expr::new(
+                    ExprKind::Closure {
+                        captures: vec![(fn_cap, "$fwrap".into(), src_rep, expr)],
+                        params,
+                        ret: (**tr).clone(),
+                        takes_ctx: *tc,
+                        body: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(coerced_ret)),
+                            rep: (**tr).clone(),
+                        },
                     },
                     target_rep.clone(),
                     span,

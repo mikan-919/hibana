@@ -1,6 +1,7 @@
 //! マルチモジュール `use` グラフの読み込み・2パス衛生マクロ展開・`SourceId` / `ModuleId` 管理。
 
 use crate::stdlib::{STD_BUILD_SOURCE, STD_ENV_SOURCE, STD_FS_SOURCE, STD_MATH_SOURCE, STD_SOURCE};
+use crate::stdlib_collections::STD_COLLECTIONS_SOURCE;
 use crate::{ENTRY_MODULE, HirProgram, ModuleId};
 use hibana_span::{Error, R, SourceFile, SourceId, Span};
 use hibana_syntax::lexer::{Token, lex_text_apostrophes, lex_with_origin};
@@ -39,6 +40,7 @@ enum ModuleKey {
     StdBuild,
     StdFs,
     StdEnv,
+    StdCollections,
     File(PathBuf),
 }
 
@@ -47,8 +49,15 @@ pub fn load_and_lower_ast(entry_ast: &Program, base_dir: Option<&Path>) -> R<Hir
     loader.register_entry_ast(entry_ast.clone())?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    let (sources, modules, std_mod_id, resolved_uses) = loader.expand_all()?;
-    crate::lower::lower_modules(sources, modules, std_mod_id, resolved_uses)
+    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
+        loader.expand_all()?;
+    crate::lower::lower_modules(
+        sources,
+        modules,
+        std_mod_id,
+        std_collections_mod_id,
+        resolved_uses,
+    )
 }
 
 pub fn load_and_lower_str(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram> {
@@ -56,8 +65,15 @@ pub fn load_and_lower_str(entry_src: &str, base_dir: Option<&Path>) -> R<HirProg
     loader.register_entry_src(entry_src)?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    let (sources, modules, std_mod_id, resolved_uses) = loader.expand_all()?;
-    crate::lower::lower_modules(sources, modules, std_mod_id, resolved_uses)
+    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
+        loader.expand_all()?;
+    crate::lower::lower_modules(
+        sources,
+        modules,
+        std_mod_id,
+        std_collections_mod_id,
+        resolved_uses,
+    )
 }
 
 struct ModuleLoader {
@@ -70,6 +86,7 @@ struct ModuleLoader {
     std_build_mod_id: ModuleId,
     std_fs_mod_id: ModuleId,
     std_env_mod_id: ModuleId,
+    std_collections_mod_id: ModuleId,
     resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
 }
 
@@ -87,6 +104,7 @@ impl ModuleLoader {
             std_build_mod_id: ModuleId(3),
             std_fs_mod_id: ModuleId(4),
             std_env_mod_id: ModuleId(5),
+            std_collections_mod_id: ModuleId(6),
             resolved_uses: HashMap::new(),
         }
     }
@@ -177,9 +195,16 @@ impl ModuleLoader {
             self.push_builtin("std/fs.hb", "fs", STD_FS_SOURCE, ModuleKey::StdFs)?;
         self.std_env_mod_id =
             self.push_builtin("std/env.hb", "env", STD_ENV_SOURCE, ModuleKey::StdEnv)?;
+        self.std_collections_mod_id = self.push_builtin(
+            "std/collections.hb",
+            "collections",
+            STD_COLLECTIONS_SOURCE,
+            ModuleKey::StdCollections,
+        )?;
         self.discover_from(self.std_build_mod_id, None)?;
         self.discover_from(self.std_fs_mod_id, None)?;
         self.discover_from(self.std_env_mod_id, None)?;
+        self.discover_from(self.std_collections_mod_id, None)?;
         Ok(())
     }
 
@@ -234,7 +259,7 @@ impl ModuleLoader {
         cur_dir: Option<&Path>,
         span: Span,
     ) -> R<(ModuleId, Option<PathBuf>)> {
-        // 組み込みの `std` と `std::math` はローカルの同名ファイルより優先する（v0.1 `builtin_imports_take_precedence_over_local_files`）
+        // 組み込みの `std` 系モジュールはローカルの同名ファイルより優先する（v0.1 `builtin_imports_take_precedence_over_local_files`）
         if path.len() == 1 && path[0] == "std" {
             return Ok((self.std_mod_id, None));
         }
@@ -249,6 +274,9 @@ impl ModuleLoader {
         }
         if path.len() == 2 && path[0] == "std" && path[1] == "env" {
             return Ok((self.std_env_mod_id, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "collections" {
+            return Ok((self.std_collections_mod_id, None));
         }
 
         let Some(base) = cur_dir.or(self.root_dir.as_deref()) else {
@@ -458,13 +486,20 @@ impl ModuleLoader {
             });
         }
 
-        Ok((self.sources, modules, self.std_mod_id, self.resolved_uses))
+        Ok((
+            self.sources,
+            modules,
+            self.std_mod_id,
+            self.std_collections_mod_id,
+            self.resolved_uses,
+        ))
     }
 }
 
 pub(crate) type LoadedBundle = (
     Vec<SourceFile>,
     Vec<LoadedModule>,
+    ModuleId,
     ModuleId,
     HashMap<(ModuleId, usize), ModuleId>,
 );

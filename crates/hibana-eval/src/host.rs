@@ -1,6 +1,6 @@
 //! 外部ホスト関数（`extern`）との値変換と決定論ホストモックレジストリ。
 
-use crate::value::Value;
+use crate::value::{Value, VecVal};
 use hibana_core::{IntRep, PhysicalRep, Program};
 use hibana_span::{Error, R, Span};
 use std::collections::HashMap;
@@ -21,13 +21,21 @@ pub enum HostValue {
     },
 }
 
-type HostFn = Box<dyn Fn(&[HostValue]) -> Result<HostValue, String>>;
+/// ホスト提供効果操作の完了状態（通常値または `Env::exit` によるプロセス終了要求）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostEffectOutcome {
+    Value(HostValue),
+    Exit(i32),
+}
 
-/// `extern '<module>' { fn <name>(...) }` およびホスト提供ケイパビリティ（`Build::*`, `Fs::*` 等）の実装テーブル。
+type HostFn = Box<dyn Fn(&[HostValue]) -> Result<HostValue, String>>;
+type HostEffectFn = Box<dyn Fn(&[HostValue]) -> Result<HostEffectOutcome, String>>;
+
+/// `extern '<module>' { fn <name>(...) }` およびホスト提供ケイパビリティ（`Build::*`, `Fs::*`, `Env::*`）の実装テーブル。
 #[derive(Default)]
 pub struct HostExterns {
     handlers: HashMap<(String, String), HostFn>,
-    effect_handlers: HashMap<String, HostFn>,
+    effect_handlers: HashMap<String, HostEffectFn>,
 }
 
 impl HostExterns {
@@ -51,10 +59,22 @@ impl HostExterns {
     }
 
     /// `"Trait::method"` 形式の効果操作（`Build::compile`, `Fs::write_bytes` 等）に対する基底ホスト実装を登録する。
-    /// ユーザが `with Trait(...)` で動的ハンドラを被せた場合はそちらが優先される。
+    /// ユーザが `with Trait { ... }` で動的ハンドラを被せた場合はそちらが優先される。
     pub fn register_effect<F>(&mut self, op: impl Into<String>, handler: F) -> &mut Self
     where
         F: Fn(&[HostValue]) -> Result<HostValue, String> + 'static,
+    {
+        self.effect_handlers.insert(
+            op.into(),
+            Box::new(move |args| handler(args).map(HostEffectOutcome::Value)),
+        );
+        self
+    }
+
+    /// `HostEffectOutcome`（通常値または `Exit(code)`）を返せる効果操作ハンドラを登録する。
+    pub fn register_effect_outcome<F>(&mut self, op: impl Into<String>, handler: F) -> &mut Self
+    where
+        F: Fn(&[HostValue]) -> Result<HostEffectOutcome, String> + 'static,
     {
         self.effect_handlers.insert(op.into(), Box::new(handler));
         self
@@ -65,7 +85,7 @@ impl HostExterns {
         op: &str,
         args: &[HostValue],
         span: Span,
-    ) -> Option<R<HostValue>> {
+    ) -> Option<R<HostEffectOutcome>> {
         let f = self.effect_handlers.get(op)?;
         Some(f(args).map_err(|msg| Error::new(msg).at(span)))
     }
@@ -103,13 +123,13 @@ pub(crate) fn value_to_host(
         (Value::Int(n), PhysicalRep::Int(_)) => Ok(HostValue::Int(*n)),
         (Value::Float(x), PhysicalRep::Float64) => Ok(HostValue::Float(*x)),
         (Value::Str(s), PhysicalRep::Str) => Ok(HostValue::Str(s.to_string())),
-        (Value::Vec(items), PhysicalRep::Vec(elem_rep)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items.iter() {
+        (Value::Vec(items), PhysicalRep::Vec(elem_rep)) => items.with_slice(|slice| {
+            let mut out = Vec::with_capacity(slice.len());
+            for item in slice {
                 out.push(value_to_host(program, item, elem_rep, span)?);
             }
             Ok(HostValue::Vec(out))
-        }
+        }),
         (Value::Struct { struct_id, fields }, PhysicalRep::Struct(_)) => {
             let def = program
                 .struct_def(*struct_id)
@@ -151,7 +171,7 @@ pub(crate) fn host_to_value(
             for item in items {
                 out.push(host_to_value(program, item, elem_rep, span)?);
             }
-            Ok(Value::Vec(out.into()))
+            Ok(Value::Vec(VecVal::from_vec(out)))
         }
         (HostValue::Struct(entries), PhysicalRep::Struct(sid)) => {
             let def = program

@@ -1,6 +1,6 @@
 # hibana
 
-hibana（v0.3）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数ソルバでコンパイル時に証明し、物理表現へアンボクシングします）、UFCS（統一関数呼び出し構文）、`trait` と分離された `capability`（`with ... in` による代数的効果と色なし非同期）、クロージャを貫通する `?` / `? { ... }` / `try { ... }` エラー処理、単相化ジェネリクス、衛生構文拡張マクロ（`syntax` / `macro`）を備えます。
+hibana（v0.4）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数ソルバでコンパイル時に証明し、物理表現へアンボクシングします）、UFCS（統一関数呼び出し構文）、`trait` と分離された単相化ジェネリック `capability`（`with ... in` による代数的効果と色なし非同期）、クロージャを貫通する `?` / `? { ... }` / `try { ... }` エラー処理、単相化ジェネリクス、衛生構文拡張マクロ（`syntax` / `macro`）を備えます。
 
 単一の型付き中間表現（`Typed Core IR`）から、インタプリタ・JavaScript（ESM）・WebAssembly・x86-64 ネイティブ実行ファイル（外部リンカ不要の Linux 静的 ELF64 および Windows PE32+ `.exe`）の 4 系統すべてへ同一の意味論で出力します。
 
@@ -40,7 +40,7 @@ GitHub Releases からホスト環境向けのプリビルドバイナリと `SH
 curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | sh
 
 # バージョンまたは配置先を指定する場合
-curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.3.0 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.4.0 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 ### GitHub Releases（Windows `.exe` / Linux / macOS）

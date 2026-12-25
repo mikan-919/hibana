@@ -1,25 +1,28 @@
 //! UFCS（Uniform Function Call Syntax）メソッド呼び出し解決。
 //!
-//! `x.f(a, b)` を以下の優先順で一意解決する：
-//! 1. 組み込み `Ref<T>` の `.get()` / `.set(v)`、およびプリミティブ型の `.to_string()`
-//! 2. 型の関連関数 `Owner::f(x, ...)` および `impl Trait for Type` のトレイトメソッド
-//! 3. 呼び出し元モジュール `from_mod` で可視な自由関数 `f(x, ...)`（`std` の `map`, `filter`, `fold` 等を含む）
-//! 4. 組み込み構造・文字列・浮動小数点プリミティブ（`len`, `push`, `set_at`, `split`, `slice`, `starts_with`, `chars`, `code`, `parse_int`, `sqrt`, `floor`）
-//! 5. 任意の型に対するフォールバック `.to_string()`
+//! `x.f(a, b)` / `x.f<T>(a, b)` を以下の優先順で一意解決する：
+//! 1. 組み込み `Ref<T>` の `.get()` / `.set(v)`、プリミティブ `.to_string()`、`String.contains(needle)`
+//! 2. 型の関連関数 `Owner::f(x, ...)`（2 パス推論・明示型引数対応）および `impl Trait for Type` のトレイトメソッド
+//! 3. 構造体の関数型フィールド呼び出し `s.cb(args...)`（`FieldGet` + `CallIndirect`）
+//! 4. 呼び出し元モジュール `from_mod` で可視な自由関数 `f(x, ...)`（`x.f<T>(...)` 対応）
+//! 5. 組み込み構造・文字列・UTF-8・浮動小数点プリミティブ
+//! 6. 任意の型に対するフォールバック `.to_string()`
 
 use crate::mono::{CheckedExpr, FnChecker};
 use crate::refine::cast_expr_rep;
 use crate::ty::{Ty, collect_type_facts};
 use hibana_core::{Expr, ExprKind, PhysicalRep};
-use hibana_hir::{BuiltinCall, HirExpr, ModuleId};
+use hibana_hir::{BuiltinCall, HirExpr, HirType, ModuleId};
 use hibana_span::{R, Span};
 
 impl<'g, 'a> FnChecker<'g, 'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_method_call(
         &mut self,
         from_mod: ModuleId,
         receiver: &HirExpr,
         method: &str,
+        type_args: &[HirType],
         args: &[HirExpr],
         expected: Option<&Ty>,
         span: Span,
@@ -29,10 +32,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // 1a. Ref<T> の組み込み .get() / .set(v)
         if matches!(c_recv.ty.unrefine(), Ty::Ref(_)) {
             if method == "get" && args.is_empty() {
+                if !type_args.is_empty() {
+                    return self.g.err("Ref::get に型引数は指定できません", span);
+                }
                 let full_args = vec![receiver.clone()];
                 return self.check_builtin(&BuiltinCall::RefRead, &full_args, expected, span);
             }
             if method == "set" && args.len() == 1 {
+                if !type_args.is_empty() {
+                    return self.g.err("Ref::set に型引数は指定できません", span);
+                }
                 let full_args = vec![receiver.clone(), args[0].clone()];
                 return self.check_builtin(&BuiltinCall::RefWrite, &full_args, expected, span);
             }
@@ -41,6 +50,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // 1b. プリミティブ型の .to_string()
         if method == "to_string"
             && args.is_empty()
+            && type_args.is_empty()
             && matches!(
                 c_recv.ty.unrefine(),
                 Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Unit
@@ -57,20 +67,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
         }
 
-        // 2. 関連関数 `Owner::method` または `impl Trait for ReceiverType`
-        if let Some(sig) = self
-            .g
-            .resolve_method_call(&c_recv.ty, method, expected, span)?
+        // 1c. String の .contains(needle)（std::contains(Vec<T>, T) と衝突させないため型指向解決）
+        if method == "contains"
+            && args.len() == 1
+            && type_args.is_empty()
+            && *c_recv.ty.unrefine() == Ty::Str
         {
-            // 高階関連関数（`Ref::update` のように効果多相やクロージャ引数を持つ関数）は
-            // 関連関数 ID を直接 `check_call_fn` に委譲して 2 パス推論を通す
-            if let Some(assoc_fid) = self.g.find_assoc_fn_id(&c_recv.ty, method) {
-                let mut full_args = Vec::with_capacity(1 + args.len());
-                full_args.push(receiver.clone());
-                full_args.extend_from_slice(args);
-                return self.check_call_fn(assoc_fid, &[], &full_args, expected, span);
-            }
+            let full_args = vec![receiver.clone(), args[0].clone()];
+            return self.check_builtin(&BuiltinCall::StrContains, &full_args, expected, span);
+        }
 
+        // 2a. 型に属する関連関数 `Owner::method`（クロージャ 2 パス推論・明示型引数をすべて通す）
+        if let Some(assoc_fid) = self.g.find_assoc_fn_id(&c_recv.ty, method) {
+            let mut full_args = Vec::with_capacity(1 + args.len());
+            full_args.push(receiver.clone());
+            full_args.extend_from_slice(args);
+            return self.check_call_fn(assoc_fid, type_args, &full_args, expected, span);
+        }
+
+        // 2b. `impl Trait for ReceiverType` のトレイトメソッド
+        if type_args.is_empty()
+            && let Some(sig) = self
+                .g
+                .resolve_trait_method_call(&c_recv.ty, method, expected, span)?
+        {
             if 1 + args.len() != sig.param_tys.len() {
                 return self.g.err("メソッドの引数数が一致しません", span);
             }
@@ -105,7 +125,73 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
         }
 
-        // 3. 呼び出し元モジュール `from_mod` で可視な自由関数 UFCS: `x.f(a, b)` -> `f(x, a, b)`
+        // 3. 構造体の関数型フィールド呼び出し `s.cb(args...)` -> `FieldGet` + `CallIndirect`
+        if type_args.is_empty()
+            && let Ty::Struct(sid, st_targs) = c_recv.ty.unrefine().clone()
+        {
+            let mono_st = self.g.ensure_mono_struct(sid, &st_targs)?;
+            if let Some((field_index, (_, fty, frep))) = mono_st
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, (fname, _, _))| fname == method)
+                && let Ty::Fn {
+                    params: p_tys,
+                    ret: r_ty,
+                    effects: fn_effs,
+                    ..
+                } = fty.unrefine().clone()
+            {
+                if args.len() != p_tys.len() {
+                    return self
+                        .g
+                        .err("関数フィールド呼び出しの引数数が一致しません", span);
+                }
+                for eff in &fn_effs {
+                    self.require_effect_inst(eff, span)?;
+                }
+                let PhysicalRep::Fn {
+                    params: p_reps,
+                    ret: r_rep,
+                    ..
+                } = frep.clone()
+                else {
+                    return self
+                        .g
+                        .err("内部エラー: 関数フィールドの物理表現が不正", span);
+                };
+                let field_expr = Expr::new(
+                    ExprKind::FieldGet {
+                        base: Box::new(c_recv.core),
+                        struct_id: mono_st.core_id,
+                        field_index,
+                    },
+                    frep.clone(),
+                    span,
+                );
+                let mut core_args = Vec::with_capacity(args.len());
+                for ((a, pty), prep) in args.iter().zip(&p_tys).zip(&p_reps) {
+                    let ca = self.check_expr(a, Some(pty))?;
+                    core_args.push(self.coerce_to(ca, pty, prep, a.span)?);
+                }
+                let sym = self.g.fresh_opaque();
+                collect_type_facts(&r_ty, &sym, &mut self.facts);
+                return Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::CallIndirect {
+                            callee: Box::new(field_expr),
+                            args: core_args,
+                        },
+                        *r_rep,
+                        span,
+                    ),
+                    ty: *r_ty,
+                    sym,
+                });
+            }
+        }
+
+        // 4. 呼び出し元モジュール `from_mod` で可視な自由関数 UFCS: `x.f<T>(a, b)` -> `f<T>(x, a, b)`
         if let Some(cands) = self
             .g
             .visible_fns
@@ -124,11 +210,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let mut full_args = Vec::with_capacity(1 + args.len());
                 full_args.push(receiver.clone());
                 full_args.extend_from_slice(args);
-                return self.check_call_fn(fid, &[], &full_args, expected, span);
+                return self.check_call_fn(fid, type_args, &full_args, expected, span);
             }
         }
 
-        // 4. 組み込みプリミティブ UFCS
+        // 5. 組み込みプリミティブ UFCS
         let builtin_opt = match method {
             "len" => Some(BuiltinCall::Len),
             "push" => Some(BuiltinCall::Push),
@@ -136,22 +222,39 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "split" => Some(BuiltinCall::StrSplit),
             "slice" => Some(BuiltinCall::StrSlice),
             "starts_with" => Some(BuiltinCall::StrStartsWith),
+            "ends_with" => Some(BuiltinCall::StrEndsWith),
+            "str_contains" => Some(BuiltinCall::StrContains),
+            "index_of" => Some(BuiltinCall::StrIndexOf),
             "chars" => Some(BuiltinCall::StrChars),
             "code" => Some(BuiltinCall::StrCode),
+            "char_from_code" => Some(BuiltinCall::StrCharFromCode),
             "parse_int" => Some(BuiltinCall::StrParseInt),
+            "parse_float" => Some(BuiltinCall::StrParseFloat),
+            "to_utf8_bytes" => Some(BuiltinCall::StrToUtf8Bytes),
+            "from_utf8_bytes" => Some(BuiltinCall::StrFromUtf8Bytes),
+            "to_float" => Some(BuiltinCall::IntToFloat),
+            "abs_float" => Some(BuiltinCall::FloatAbs),
             "sqrt" => Some(BuiltinCall::FloatSqrt),
             "floor" => Some(BuiltinCall::FloatFloor),
+            "ceil" => Some(BuiltinCall::FloatCeil),
+            "round" => Some(BuiltinCall::FloatRound),
             _ => None,
         };
         if let Some(b) = builtin_opt {
+            if !type_args.is_empty() {
+                return self.g.err(
+                    format!("組み込みメソッド .{method} に型引数は指定できません"),
+                    span,
+                );
+            }
             let mut full_args = Vec::with_capacity(1 + args.len());
             full_args.push(receiver.clone());
             full_args.extend_from_slice(args);
             return self.check_builtin(&b, &full_args, expected, span);
         }
 
-        // 5. 任意の型に対するフォールバック .to_string()
-        if method == "to_string" && args.is_empty() {
+        // 6. 任意の型に対するフォールバック .to_string()
+        if method == "to_string" && args.is_empty() && type_args.is_empty() {
             let full_args = vec![receiver.clone()];
             return self.check_builtin(&BuiltinCall::ToString, &full_args, expected, span);
         }

@@ -1,7 +1,7 @@
 //! `PhysicalRep` のアンボクシング対応付けと静的データ領域（文字列リテラル・型記述子 `RepDesc`）構築。
 
 use crate::encode::ValType;
-use hibana_core::{CONSOLE_PRINTLN_OP, IntRep, PhysicalRep, Program};
+use hibana_core::{CONSOLE_PRINTLN_OP, IntRep, PhysicalRep, Program, STDERR_EPRINTLN_OP};
 use std::collections::HashMap;
 
 /// 失敗情報を記録する線形メモリアドレス（ABI JSON の `failure_offset: 24`）。
@@ -9,8 +9,10 @@ use std::collections::HashMap;
 pub const FAILURE_OFFSET: u32 = 24;
 /// 基底 `Console::println` ハンドラ文脈ノードの固定アドレス（20 bytes: `32..52`）。
 pub const ROOT_CONSOLE_CTX_PTR: u32 = 32;
+/// 基底 `Stderr::eprintln` ハンドラ文脈ノードの固定アドレス（20 bytes: `56..76`）。
+pub const ROOT_STDERR_CTX_PTR: u32 = 56;
 /// 静的リテラル・記述子の開始オフセット。
-pub const DATA_PAYLOAD_START: u32 = 64;
+pub const DATA_PAYLOAD_START: u32 = 80;
 
 /// WASM グローバル変数インデックス。
 pub const G_HEAP_PTR: u32 = 0;
@@ -78,6 +80,9 @@ pub struct StaticDataPool {
     pub msg_no_arm: u32,
     pub msg_unhandled_op: u32,
     pub msg_parse_int_err: u32,
+    pub msg_parse_float_err: u32,
+    pub msg_bad_scalar: u32,
+    pub msg_bad_utf8: u32,
     pub str_unit: u32,
     pub str_true: u32,
     pub str_false: u32,
@@ -103,23 +108,31 @@ impl Default for StaticDataPool {
 
 impl StaticDataPool {
     pub fn new() -> Self {
-        // オフセット 8..64 の予約ヘッダを構築
+        // オフセット 8..80 の予約ヘッダを構築
         let mut buf = vec![0u8; (DATA_PAYLOAD_START - 8) as usize];
         // ROOT_CONSOLE_CTX_PTR = 32 -> buf[24..44]:
-        // op_id = 0, table_idx = 0 (table[0] == root_println), env_ptr = 0, outer_ctx = 0, up_ctx = 0
+        // op_id = 0, table_idx = 0 (table[0] == root_println), env_ptr = 0, outer_ctx = 0, up_ctx = ROOT_STDERR_CTX_PTR
         let root_off = (ROOT_CONSOLE_CTX_PTR - 8) as usize;
         buf[root_off..root_off + 4].copy_from_slice(&0i32.to_le_bytes());
         buf[root_off + 4..root_off + 8].copy_from_slice(&0i32.to_le_bytes());
+        buf[root_off + 16..root_off + 20]
+            .copy_from_slice(&(ROOT_STDERR_CTX_PTR as i32).to_le_bytes());
+        // ROOT_STDERR_CTX_PTR = 56 -> buf[48..68]:
+        // op_id = 1, table_idx = 1 (table[1] == root_eprintln), env_ptr = 0, outer_ctx = 0, up_ctx = 0
+        let err_off = (ROOT_STDERR_CTX_PTR - 8) as usize;
+        buf[err_off..err_off + 4].copy_from_slice(&1i32.to_le_bytes());
+        buf[err_off + 4..err_off + 8].copy_from_slice(&1i32.to_le_bytes());
 
         let mut op_ids = HashMap::new();
         op_ids.insert(CONSOLE_PRINTLN_OP.to_string(), 0);
+        op_ids.insert(STDERR_EPRINTLN_OP.to_string(), 1);
 
         let mut pool = Self {
             buf,
             strings: HashMap::new(),
             descs: HashMap::new(),
             op_ids,
-            next_op_id: 1,
+            next_op_id: 2,
             msg_overflow: 0,
             msg_div_zero: 0,
             msg_neg_exp: 0,
@@ -130,6 +143,9 @@ impl StaticDataPool {
             msg_no_arm: 0,
             msg_unhandled_op: 0,
             msg_parse_int_err: 0,
+            msg_parse_float_err: 0,
+            msg_bad_scalar: 0,
+            msg_bad_utf8: 0,
             str_unit: 0,
             str_true: 0,
             str_false: 0,
@@ -156,6 +172,9 @@ impl StaticDataPool {
         pool.msg_no_arm = pool.intern_str("一致する match の腕がありません");
         pool.msg_unhandled_op = pool.intern_str("未提供の要求操作");
         pool.msg_parse_int_err = pool.intern_str("整数として読めない");
+        pool.msg_parse_float_err = pool.intern_str("小数として読めない");
+        pool.msg_bad_scalar = pool.intern_str("不正な Unicode スカラ値");
+        pool.msg_bad_utf8 = pool.intern_str("不正な UTF-8 バイト列");
         pool.str_unit = pool.intern_str("()");
         pool.str_true = pool.intern_str("true");
         pool.str_false = pool.intern_str("false");

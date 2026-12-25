@@ -387,8 +387,15 @@ impl<'a> MacroChecker<'a> {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                type_args,
                 args,
             } => {
+                if !type_args.is_empty() {
+                    return Err(
+                        Error::new("マクロ式内では型引数付きメソッド呼び出しは使えません")
+                            .at(e.span),
+                    );
+                }
                 if method == "to_string" && args.is_empty() {
                     let _ = self.check_expr(receiver)?;
                     Ok(MacroTy::Str)

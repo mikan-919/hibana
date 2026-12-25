@@ -160,7 +160,17 @@ impl<'a> GlobalCtx<'a> {
             return Ok(Some(sig));
         }
 
-        // 2. `impl Trait for ReceiverType`（条件付き実装・既定実装を含む）を検索
+        self.resolve_trait_method_call(receiver_ty, method_name, expected_ret, span)
+    }
+
+    /// `impl Trait for ReceiverType`（条件付き実装・既定実装を含む）のみを検索・単相化する。
+    pub fn resolve_trait_method_call(
+        &mut self,
+        receiver_ty: &Ty,
+        method_name: &str,
+        expected_ret: Option<&Ty>,
+        span: Span,
+    ) -> R<Option<MonoFnSig>> {
         let mut matches = Vec::new();
         for (imp_idx, imp) in self.hir.impls.iter().enumerate() {
             let htr = self.traits_hir[&imp.trait_id];

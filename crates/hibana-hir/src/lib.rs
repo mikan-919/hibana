@@ -8,6 +8,7 @@ use std::path::Path;
 mod loader;
 mod lower;
 mod stdlib;
+mod stdlib_collections;
 
 /// 単一の Surface AST を名前解決・脱糖して HIR へ変換する（インメモリ単一ファイル用、`use std` は自動利用可能）。
 pub fn lower_program(surface: &hibana_syntax::Program) -> R<HirProgram> {
@@ -57,6 +58,9 @@ pub const BUILTIN_ASYNC_TRAIT: TraitId = TraitId(1);
 
 /// 組み込みの失敗送出ケイパビリティ `Fail<E>` ID（常に `TraitId(2)` に予約）。
 pub const BUILTIN_FAIL_TRAIT: TraitId = TraitId(2);
+
+/// 組み込みの `Stderr` ケイパビリティ ID（常に `TraitId(3)` に予約）。
+pub const BUILTIN_STDERR_TRAIT: TraitId = TraitId(3);
 
 /// エントリモジュール ID（常に `ModuleId(0)`）。
 pub const ENTRY_MODULE: ModuleId = ModuleId(0);
@@ -390,11 +394,22 @@ pub enum BuiltinCall {
     StrSplit,
     StrSlice,
     StrStartsWith,
+    StrEndsWith,
+    StrContains,
+    StrIndexOf,
     StrChars,
     StrCode,
+    StrCharFromCode,
     StrParseInt,
+    StrParseFloat,
+    StrToUtf8Bytes,
+    StrFromUtf8Bytes,
+    IntToFloat,
+    FloatAbs,
     FloatSqrt,
     FloatFloor,
+    FloatCeil,
+    FloatRound,
     RefNew,
     RefRead,
     RefWrite,
@@ -481,6 +496,7 @@ pub enum HirExprKind {
         from_mod: ModuleId,
         receiver: Box<HirExpr>,
         method: String,
+        type_args: Vec<HirType>,
         args: Vec<HirExpr>,
     },
     StructLit {
@@ -505,6 +521,7 @@ pub enum HirExprKind {
     },
     CallEffect {
         trait_id: TraitId,
+        type_args: Vec<HirType>,
         alias: Option<String>,
         method: String,
         args: Vec<HirExpr>,

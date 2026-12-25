@@ -1,6 +1,6 @@
 //! 全モジュールの宣言収集と `use` インポート表構築。
 
-use super::{CtorRef, LowerCtx, ModuleExports, ModuleImportScope, TypeDefRef, push_unique};
+use super::{CtorRef, LowerCtx, ModuleExports, ModuleImportScope, TypeDefRef, push_unique_by};
 use crate::loader::LoadedModule;
 use crate::{HirEnumId, HirFnId, HirStructId, ModuleId, TraitId, TypeAliasId};
 use hibana_span::R;
@@ -12,7 +12,7 @@ impl LowerCtx {
         let mut next_alias = 0u32;
         let mut next_struct = 0u32;
         let mut next_enum = 0u32;
-        let mut next_trait = 3u32; // 0 is Console, 1 is Async, 2 is Fail<E>
+        let mut next_trait = 4u32; // 0: Console, 1: Async, 2: Fail<E>, 3: Stderr
         let mut next_fn = 0u32;
 
         for m in modules {
@@ -90,7 +90,7 @@ impl LowerCtx {
                         self.enum_variants_meta.insert(id, (d.name.clone(), vmeta));
                     }
                     Item::Trait(d) => {
-                        if matches!(d.name.as_str(), "Console" | "Async" | "Fail") {
+                        if matches!(d.name.as_str(), "Console" | "Stderr" | "Async" | "Fail") {
                             return self.err(
                                 format!("{} は組み込みケイパビリティで定義済みです", d.name),
                                 d.span,
@@ -128,7 +128,7 @@ impl LowerCtx {
                             .insert(tid, d.methods.iter().map(|tm| tm.name.clone()).collect());
                     }
                     Item::Capability(d) => {
-                        if matches!(d.name.as_str(), "Console" | "Async" | "Fail") {
+                        if matches!(d.name.as_str(), "Console" | "Stderr" | "Async" | "Fail") {
                             return self.err(
                                 format!("ケイパビリティ {} は組み込みで定義済みです", d.name),
                                 d.span,
@@ -204,6 +204,30 @@ impl LowerCtx {
             }
             self.exports.insert(m.id, exp);
         }
+
+        // `std::collections` の公開型・関連関数を `std` にも再エクスポートし、`use std -> *` でも利用可能にする
+        let coll_types: Vec<(String, TypeDefRef)> = self.exports[&self.std_collections_mod_id]
+            .types
+            .iter()
+            .filter(|(_, tref)| tref.is_pub())
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let coll_assoc: Vec<((String, String), (HirFnId, bool))> = self.exports
+            [&self.std_collections_mod_id]
+            .assoc_fns
+            .iter()
+            .filter(|(_, (_, is_pub))| *is_pub)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        if let Some(std_exp) = self.exports.get_mut(&self.std_mod_id) {
+            for (k, v) in coll_types {
+                std_exp.types.entry(k).or_insert(v);
+            }
+            for (k, v) in coll_assoc {
+                std_exp.assoc_fns.entry(k).or_insert(v);
+            }
+        }
+
         self.next_fn_id = next_fn;
         Ok(())
     }
@@ -251,46 +275,51 @@ impl LowerCtx {
                     Some(UseSelection::All) => {
                         for (name, &tref) in &target_exp.types {
                             if tref.is_pub() {
-                                push_unique(
+                                push_unique_by(
                                     &mut scope.imported_types,
                                     name.clone(),
                                     (target_id, tref),
+                                    |a, b| a.1 == b.1,
                                 );
                             }
                         }
                         for (name, &(tid, is_pub, arity)) in &target_exp.traits {
                             if is_pub {
-                                push_unique(
+                                push_unique_by(
                                     &mut scope.imported_traits,
                                     name.clone(),
                                     (target_id, tid, arity),
+                                    |a, b| a.1 == b.1,
                                 );
                             }
                         }
                         for (name, &(fid, is_pub)) in &target_exp.fns {
                             if is_pub {
-                                push_unique(
+                                push_unique_by(
                                     &mut scope.imported_fns,
                                     name.clone(),
                                     (target_id, fid),
+                                    |a, b| a.1 == b.1,
                                 );
                             }
                         }
                         for (key, &(fid, is_pub)) in &target_exp.assoc_fns {
                             if is_pub {
-                                push_unique(
+                                push_unique_by(
                                     &mut scope.imported_assoc_fns,
                                     key.clone(),
                                     (target_id, fid),
+                                    |a, b| a.1 == b.1,
                                 );
                             }
                         }
                         for (name, &cref) in &target_exp.ctors {
                             if cref.is_pub() {
-                                push_unique(
+                                push_unique_by(
                                     &mut scope.imported_ctors,
                                     name.clone(),
                                     (target_id, cref),
+                                    |a, b| a.1 == b.1,
                                 );
                             }
                         }
@@ -315,10 +344,11 @@ impl LowerCtx {
                                             *item_span,
                                         );
                                     }
-                                    push_unique(
+                                    push_unique_by(
                                         &mut scope.imported_assoc_fns,
                                         (owner.to_string(), member.to_string()),
                                         (target_id, fid),
+                                        |a, b| a.1 == b.1,
                                     );
                                     matched = true;
                                 } else if let Some(&cref) = target_exp
@@ -333,28 +363,31 @@ impl LowerCtx {
                                             *item_span,
                                         );
                                     }
-                                    push_unique(
+                                    push_unique_by(
                                         &mut scope.imported_ctors,
                                         member.to_string(),
                                         (target_id, cref),
+                                        |a, b| a.1 == b.1,
                                     );
                                     matched = true;
                                 }
                             } else {
                                 if let Some(&tref) = target_exp.types.get(item_name) {
                                     if tref.is_pub() {
-                                        push_unique(
+                                        push_unique_by(
                                             &mut scope.imported_types,
                                             item_name.clone(),
                                             (target_id, tref),
+                                            |a, b| a.1 == b.1,
                                         );
                                         for ((owner, mname), &(fid, fpub)) in &target_exp.assoc_fns
                                         {
                                             if owner == item_name && fpub {
-                                                push_unique(
+                                                push_unique_by(
                                                     &mut scope.imported_assoc_fns,
                                                     (owner.clone(), mname.clone()),
                                                     (target_id, fid),
+                                                    |a, b| a.1 == b.1,
                                                 );
                                             }
                                         }
@@ -367,10 +400,11 @@ impl LowerCtx {
                                     target_exp.traits.get(item_name)
                                 {
                                     if is_pub {
-                                        push_unique(
+                                        push_unique_by(
                                             &mut scope.imported_traits,
                                             item_name.clone(),
                                             (target_id, tid, arity),
+                                            |a, b| a.1 == b.1,
                                         );
                                         matched = true;
                                     } else {
@@ -379,10 +413,11 @@ impl LowerCtx {
                                 }
                                 if let Some(&(fid, is_pub)) = target_exp.fns.get(item_name) {
                                     if is_pub {
-                                        push_unique(
+                                        push_unique_by(
                                             &mut scope.imported_fns,
                                             item_name.clone(),
                                             (target_id, fid),
+                                            |a, b| a.1 == b.1,
                                         );
                                         matched = true;
                                     } else {
@@ -391,10 +426,11 @@ impl LowerCtx {
                                 }
                                 if let Some(&cref) = target_exp.ctors.get(item_name) {
                                     if cref.is_pub() {
-                                        push_unique(
+                                        push_unique_by(
                                             &mut scope.imported_ctors,
                                             item_name.clone(),
                                             (target_id, cref),
+                                            |a, b| a.1 == b.1,
                                         );
                                         matched = true;
                                     } else {

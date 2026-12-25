@@ -323,6 +323,7 @@ impl MacroEvaluator {
                 receiver,
                 method,
                 args,
+                ..
             } => {
                 let rv = self.eval_expr(receiver)?;
                 if method == "to_string" && args.is_empty() {

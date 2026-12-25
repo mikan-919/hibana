@@ -1,6 +1,6 @@
 //! `hibana build` ターゲット解決とホスト環境ケイパビリティ（`std::build::Build`, `std::fs::Fs`, `std::env::Env`）実装。
 
-use hibana_eval::{HostExterns, HostValue};
+use hibana_eval::{HostEffectOutcome, HostExterns, HostValue};
 use hibana_native::TargetOs;
 use hibana_span::{Error, R};
 use std::fs;
@@ -127,6 +127,26 @@ pub fn default_host_externs_with_args(
         ))
     });
 
+    host.register_effect("Env::var", |args| {
+        let [HostValue::Str(key)] = args else {
+            return Err("Env::var には (String) が必要です".into());
+        };
+        if key.is_empty() || key.contains('=') || key.contains('\0') {
+            return Ok(host_option_none());
+        }
+        match std::env::var(key) {
+            Ok(val) => Ok(host_option_some(HostValue::Str(val))),
+            Err(_) => Ok(host_option_none()),
+        }
+    });
+
+    host.register_effect_outcome("Env::exit", |args| {
+        let [HostValue::Int(code)] = args else {
+            return Err("Env::exit には (int) が必要です".into());
+        };
+        Ok(HostEffectOutcome::Exit((*code & 0xFF) as i32))
+    });
+
     let root_compile = root.clone();
     host.register_effect("Build::compile", move |args| {
         let [HostValue::Str(rel_path), HostValue::Str(target_name)] = args else {
@@ -188,6 +208,37 @@ pub fn default_host_externs_with_args(
         }
     });
 
+    let root_fs_read_bytes = root.clone();
+    host.register_effect("Fs::read_bytes", move |args| {
+        let [HostValue::Str(rel_path)] = args else {
+            return Err("Fs::read_bytes には (String) が必要です".into());
+        };
+        if rel_path == "-" {
+            let mut buf = Vec::new();
+            return match io::stdin().read_to_end(&mut buf) {
+                Ok(_) => Ok(host_result_ok(bytes_to_host_vec(&buf))),
+                Err(e) => Ok(host_result_err(format!("標準入力を読めません: {e}"))),
+            };
+        }
+        let in_path = resolve_rel(root_fs_read_bytes.as_deref(), rel_path);
+        match fs::read(&in_path) {
+            Ok(bytes) => Ok(host_result_ok(bytes_to_host_vec(&bytes))),
+            Err(e) => Ok(host_result_err(format!(
+                "ファイルを読めません ({}): {e}",
+                in_path.display()
+            ))),
+        }
+    });
+
+    let root_fs_exists = root.clone();
+    host.register_effect("Fs::exists", move |args| {
+        let [HostValue::Str(rel_path)] = args else {
+            return Err("Fs::exists には (String) が必要です".into());
+        };
+        let path = resolve_rel(root_fs_exists.as_deref(), rel_path);
+        Ok(HostValue::Bool(path.exists()))
+    });
+
     let root_fs_read = root.clone();
     host.register_effect("Fs::read_text", move |args| {
         let [HostValue::Str(rel_path)] = args else {
@@ -223,6 +274,20 @@ pub fn default_host_externs_with_args(
     });
 
     host
+}
+
+fn host_option_none() -> HostValue {
+    HostValue::Enum {
+        variant_index: 0,
+        fields: Vec::new(),
+    }
+}
+
+fn host_option_some(val: HostValue) -> HostValue {
+    HostValue::Enum {
+        variant_index: 1,
+        fields: vec![val],
+    }
 }
 
 fn host_result_ok(val: HostValue) -> HostValue {

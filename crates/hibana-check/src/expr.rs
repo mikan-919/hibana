@@ -3,8 +3,8 @@
 use crate::mono::{CheckedExpr, FnChecker};
 use crate::refine::cast_expr_rep;
 use crate::smt::SymTerm;
-use crate::ty::{SubstEnv, Ty, collect_type_facts, join_int_rep};
-use hibana_core::{Block, CmpOp, EffectOpId, Expr, ExprKind, IntRep, Lit, Param, PhysicalRep};
+use crate::ty::{CanonTy, EffectInst, SubstEnv, Ty, collect_type_facts, join_int_rep};
+use hibana_core::{Block, CmpOp, Expr, ExprKind, IntRep, Lit, Param, PhysicalRep};
 use hibana_hir::{
     BUILTIN_FAIL_TRAIT, HirEnumId, HirExpr, HirExprKind, HirStructId, HirType, TraitId, UnaryOp,
 };
@@ -278,8 +278,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 from_mod,
                 receiver,
                 method,
+                type_args,
                 args,
-            } => self.check_method_call(*from_mod, receiver, method, args, expected, span),
+            } => {
+                self.check_method_call(*from_mod, receiver, method, type_args, args, expected, span)
+            }
             HirExprKind::CallFn {
                 callee,
                 type_args,
@@ -290,10 +293,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             HirExprKind::CallEffect {
                 trait_id,
+                type_args,
                 alias,
                 method,
                 args,
-            } => self.check_call_effect(*trait_id, alias.as_deref(), method, args, span),
+            } => self.check_call_effect(
+                *trait_id,
+                type_args,
+                alias.as_deref(),
+                method,
+                args,
+                expected,
+                span,
+            ),
             HirExprKind::Lambda { params, ret, body } => {
                 self.check_lambda(params, ret.as_ref(), body, expected, span)
             }
@@ -355,12 +367,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_call_effect(
         &mut self,
         trait_id: TraitId,
+        explicit_targs: &[HirType],
         alias: Option<&str>,
         method: &str,
         args: &[HirExpr],
+        expected: Option<&Ty>,
         span: Span,
     ) -> R<CheckedExpr> {
         let htr = self.g.traits_hir[&trait_id];
@@ -372,7 +387,54 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if args.len() != tr_m.params.len() {
             return self.g.err("ケイパビリティ操作の引数数が一致しません", span);
         }
+
         let mut tr_subst = SubstEnv::default();
+        if !explicit_targs.is_empty() {
+            if explicit_targs.len() != htr.type_params.len() {
+                return self.g.err(
+                    format!("ケイパビリティ {} の型引数数が一致しません", htr.name),
+                    span,
+                );
+            }
+            for (tp, ta) in htr.type_params.iter().zip(explicit_targs) {
+                let resolved = self.resolve_local_type(ta)?;
+                tr_subst.types.insert(tp.id, resolved);
+            }
+        } else if let Some(exp) = expected {
+            let _ = self
+                .g
+                .match_hir_type_pattern(&tr_m.ret, exp, &mut tr_subst)?;
+        }
+
+        // 環境に同じ capability の具体インスタンスが 1 個だけある場合、引数検査用のヒント subst を用意する
+        let pre_cands: Vec<Vec<CanonTy>> = if !htr.type_params.is_empty() {
+            self.allowed_effects
+                .iter()
+                .filter(|e| {
+                    e.trait_id == trait_id.0
+                        && e.type_args.len() == htr.type_params.len()
+                        && htr.type_params.iter().zip(&e.type_args).all(|(tp, ct)| {
+                            tr_subst
+                                .types
+                                .get(&tp.id)
+                                .is_none_or(|bound| CanonTy::from_ty(bound) == *ct)
+                        })
+                })
+                .map(|e| e.type_args.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut arg_hint_subst = tr_subst.clone();
+        if pre_cands.len() == 1 {
+            for (tp, ct) in htr.type_params.iter().zip(&pre_cands[0]) {
+                arg_hint_subst
+                    .types
+                    .entry(tp.id)
+                    .or_insert_with(|| ct.to_ty());
+            }
+        }
+
         let mut checked_args = Vec::with_capacity(args.len());
         for (a, (_, _, phty)) in args.iter().zip(&tr_m.params) {
             let exp_opt = if htr.type_params.is_empty() {
@@ -381,44 +443,132 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         .resolve_type(phty, &tr_subst, None, &HashMap::new())?,
                 )
             } else {
-                None
+                self.try_partially_resolve_param_hint(phty, &arg_hint_subst)?
             };
             let ca = self.check_expr(a, exp_opt.as_ref())?;
             let _ = self.g.match_hir_type_pattern(phty, &ca.ty, &mut tr_subst)?;
             checked_args.push((ca, a.span));
         }
+
+        // まだ未束縛のジェネリック型パラメータがあれば、有効な `allowed_effects` インスタンスから一意補完する
+        if !htr.type_params.is_empty()
+            && htr
+                .type_params
+                .iter()
+                .any(|tp| !tr_subst.types.contains_key(&tp.id))
+        {
+            let matching_insts: Vec<Vec<CanonTy>> = self
+                .allowed_effects
+                .iter()
+                .filter(|e| {
+                    e.trait_id == trait_id.0
+                        && e.type_args.len() == htr.type_params.len()
+                        && htr.type_params.iter().zip(&e.type_args).all(|(tp, ct)| {
+                            tr_subst
+                                .types
+                                .get(&tp.id)
+                                .is_none_or(|bound| CanonTy::from_ty(bound) == *ct)
+                        })
+                })
+                .map(|e| e.type_args.clone())
+                .collect();
+            if matching_insts.len() == 1 {
+                for (tp, ct) in htr.type_params.iter().zip(&matching_insts[0]) {
+                    tr_subst.types.entry(tp.id).or_insert_with(|| ct.to_ty());
+                }
+            } else if matching_insts.len() > 1 {
+                return self.g.err(
+                    format!(
+                        "ジェネリックケイパビリティ {}::{method} の型引数が一意に決まりません（候補が複数あります）。型注釈または {}::{method}<型>(...) で指定してください",
+                        htr.name, htr.name
+                    ),
+                    span,
+                );
+            } else if !(trait_id == BUILTIN_FAIL_TRAIT && self.allow_any_fail) {
+                let has_any_trait = self
+                    .allowed_effects
+                    .iter()
+                    .any(|e| e.trait_id == trait_id.0);
+                if has_any_trait {
+                    return self.g.err(
+                        format!(
+                            "ジェネリックケイパビリティ {}::{method} の型引数を推論できません。{}::{method}<型>(...) で指定してください",
+                            htr.name, htr.name
+                        ),
+                        span,
+                    );
+                }
+                self.require_effect(trait_id, alias, span)?;
+            }
+        }
+
+        let mut cap_targs = Vec::with_capacity(htr.type_params.len());
+        let mut raw_tr_subst = SubstEnv::default();
+        for tp in &htr.type_params {
+            let resolved_ty = tr_subst.types.get(&tp.id).cloned().unwrap_or(Ty::Unit);
+            raw_tr_subst
+                .types
+                .insert(tp.id, resolved_ty.deep_unrefine());
+            cap_targs.push(resolved_ty);
+        }
+
         if trait_id == BUILTIN_FAIL_TRAIT {
-            if let Some((ca, _)) = checked_args.first() {
-                self.require_fail_with_error_ty(&ca.ty, span)?;
+            if let Some(err_ty) = cap_targs.first() {
+                self.require_fail_with_error_ty(err_ty, span)?;
             } else {
                 self.require_effect(trait_id, alias, span)?;
             }
         } else {
-            self.require_effect(trait_id, alias, span)?;
+            if alias.is_some() {
+                self.require_effect(trait_id, alias, span)?;
+            }
+            let req_inst = EffectInst {
+                trait_id: trait_id.0,
+                type_args: cap_targs.iter().map(CanonTy::from_ty).collect(),
+            };
+            self.require_effect_inst(&req_inst, span)?;
         }
+
         let mut core_args = Vec::with_capacity(args.len());
         for ((ca, asp), (_, _, phty)) in checked_args.into_iter().zip(&tr_m.params) {
             let pty = self
                 .g
                 .resolve_type(phty, &tr_subst, None, &HashMap::new())?;
-            let prep = self.g.physical_rep_of_ty(&pty, &self.facts)?;
-            core_args.push(self.coerce_to(ca, &pty, &prep, asp)?);
+            let boundary_rep = if htr.type_params.is_empty() {
+                self.g.physical_rep_of_ty(&pty, &self.facts)?
+            } else {
+                let raw_pty = self
+                    .g
+                    .resolve_type(phty, &raw_tr_subst, None, &HashMap::new())?;
+                self.g.physical_rep_of_ty(&raw_pty, &[])?
+            };
+            core_args.push(self.coerce_to(ca, &pty, &boundary_rep, asp)?);
         }
         let ret_ty = self
             .g
             .resolve_type(&tr_m.ret, &tr_subst, None, &HashMap::new())?;
         let ret_rep = self.g.physical_rep_of_ty(&ret_ty, &self.facts)?;
+        let boundary_ret_rep = if htr.type_params.is_empty() {
+            ret_rep.clone()
+        } else {
+            let raw_rty = self
+                .g
+                .resolve_type(&tr_m.ret, &raw_tr_subst, None, &HashMap::new())?;
+            self.g.physical_rep_of_ty(&raw_rty, &[])?
+        };
         let ret_sym = self.g.fresh_opaque();
         collect_type_facts(&ret_ty, &ret_sym, &mut self.facts);
+        let perf_expr = Expr::new(
+            ExprKind::Perform {
+                op: self.g.effect_op_id(trait_id, &cap_targs, method),
+                args: core_args,
+            },
+            boundary_ret_rep,
+            span,
+        );
+        let final_core = self.g.coerce_expr_rep(perf_expr, &ret_rep, span);
         Ok(CheckedExpr {
-            core: Expr::new(
-                ExprKind::Perform {
-                    op: EffectOpId::new(format!("{}::{}", htr.name, method)),
-                    args: core_args,
-                },
-                ret_rep,
-                span,
-            ),
+            core: final_core,
             ty: ret_ty,
             sym: ret_sym,
         })

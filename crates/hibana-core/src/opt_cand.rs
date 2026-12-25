@@ -116,15 +116,23 @@ fn is_inline_safe_expr(
     match &expr.kind {
         ExprKind::Lit(_) | ExprKind::Local(_) => true,
         ExprKind::IntCast { expr: x, .. }
+        | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
         | ExprKind::FloatNeg(x)
+        | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
         | ExprKind::ToString(x)
         | ExprKind::StrChars(x)
         | ExprKind::StrCode(x)
+        | ExprKind::StrCharFromCode { code: x, .. }
         | ExprKind::StrParseInt { s: x, .. }
+        | ExprKind::StrParseFloat { s: x, .. }
+        | ExprKind::StrToUtf8Bytes(x)
+        | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
         | ExprKind::FloatSqrt(x)
         | ExprKind::FloatFloor(x)
+        | ExprKind::FloatCeil(x)
+        | ExprKind::FloatRound(x)
         | ExprKind::VecLen(x)
         | ExprKind::StrLen(x)
         | ExprKind::FieldGet { base: x, .. } => is_inline_safe_expr(x, assigned, callees),
@@ -142,6 +150,11 @@ fn is_inline_safe_expr(
         | ExprKind::StrConcat(a, b)
         | ExprKind::StrSplit { s: a, sep: b }
         | ExprKind::StrStartsWith { s: a, prefix: b }
+        | ExprKind::StrEndsWith { s: a, suffix: b }
+        | ExprKind::StrContains { s: a, needle: b }
+        | ExprKind::StrIndexOf {
+            s: a, needle: b, ..
+        }
         | ExprKind::VecGet { vec: a, index: b }
         | ExprKind::VecPush { vec: a, elem: b } => {
             is_inline_safe_expr(a, assigned, callees) && is_inline_safe_expr(b, assigned, callees)

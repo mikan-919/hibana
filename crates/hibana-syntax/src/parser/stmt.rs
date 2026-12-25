@@ -1,7 +1,7 @@
 //! ブロック・文の構文解析および文位置マクロ照合。
 
 use super::Parser;
-use crate::ast::{Block, Expr, ExprKind, ForIter, Stmt};
+use crate::ast::{BinaryOp, Block, Expr, ExprKind, ForIter, Stmt};
 use crate::lexer::{SyntaxContext, Tok};
 use hibana_span::{R, Span};
 
@@ -160,11 +160,39 @@ impl<'a> Parser<'a> {
                 }
                 Ok(Stmt::Return { value, span })
             }
-            Tok::Ident(_) if self.peek_tok(1) == &Tok::Punct("=") => {
-                let (name, ctx, _) = self.expect_ident_ctx()?;
-                self.expect_punct("=")?;
-                let value = self.parse_expr()?;
-                let span = start.merge(value.span);
+            Tok::Ident(_)
+                if matches!(
+                    self.peek_tok(1),
+                    Tok::Punct("=" | "+=" | "-=" | "*=" | "/=" | "%=")
+                ) =>
+            {
+                let (name, ctx, ident_span) = self.expect_ident_ctx()?;
+                let op_tok = self.bump();
+                let rhs = self.parse_expr()?;
+                let span = start.merge(rhs.span);
+                let compound_op = match op_tok.tok {
+                    Tok::Punct("=") => None,
+                    Tok::Punct("+=") => Some(BinaryOp::Add),
+                    Tok::Punct("-=") => Some(BinaryOp::Sub),
+                    Tok::Punct("*=") => Some(BinaryOp::Mul),
+                    Tok::Punct("/=") => Some(BinaryOp::Div),
+                    Tok::Punct("%=") => Some(BinaryOp::Rem),
+                    _ => unreachable!(),
+                };
+                let value = match compound_op {
+                    None => rhs,
+                    Some(op) => Expr {
+                        kind: ExprKind::Binary {
+                            op,
+                            lhs: Box::new(Expr {
+                                kind: ExprKind::Path(vec![name.clone()], ctx),
+                                span: ident_span,
+                            }),
+                            rhs: Box::new(rhs),
+                        },
+                        span,
+                    },
+                };
                 Ok(Stmt::Assign {
                     name,
                     ctx,

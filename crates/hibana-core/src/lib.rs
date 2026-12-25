@@ -1,4 +1,4 @@
-//! Typed Core IR — hibana v0.2 の唯一の意味論の正本。
+//! Typed Core IR — hibana v0.4 の唯一の意味論の正本。
 //!
 //! - すべてのジェネリック型・関数は `hibana-check` で具体物理表現（`PhysicalRep`）ごとに単相化済み。
 //! - すべてのバックエンド（Eval / JS / WASM / Native）はこの中間表現だけを入力に取り、
@@ -9,6 +9,7 @@ use hibana_span::Span;
 pub mod opt;
 mod opt_cand;
 mod opt_util;
+mod opt_walk;
 pub mod validate;
 
 /// 関数識別子（単相化後の一意 ID）。
@@ -47,6 +48,9 @@ impl EffectOpId {
 
 /// 標準出力ケイパビリティ `Console::println` の操作名。
 pub const CONSOLE_PRINTLN_OP: &str = "Console::println";
+
+/// 標準エラー出力ケイパビリティ `Stderr::eprintln` の操作名。
+pub const STDERR_EPRINTLN_OP: &str = "Stderr::eprintln";
 
 /// 整数の物理表現幅。Z3 区間証明の結果から確定する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -439,19 +443,54 @@ pub enum ExprKind {
     },
     /// 文字列接頭辞判定 `starts_with(s, prefix) -> bool`。
     StrStartsWith { s: Box<Expr>, prefix: Box<Expr> },
+    /// 文字列接尾辞判定 `ends_with(s, suffix) -> bool`。
+    StrEndsWith { s: Box<Expr>, suffix: Box<Expr> },
+    /// 部分文字列包含判定 `str_contains(s, needle) -> bool`。
+    StrContains { s: Box<Expr>, needle: Box<Expr> },
+    /// 部分文字列の文字位置検索 `index_of(s, needle) -> Option<int>`。
+    StrIndexOf {
+        s: Box<Expr>,
+        needle: Box<Expr>,
+        option_enum_id: EnumId,
+    },
     /// 1 文字ずつの配列化 `chars(s) -> Vec<String>`。
     StrChars(Box<Expr>),
     /// 先頭文字の Unicode スカラ値 `code(s) -> int`（空文字列なら `-1`）。
     StrCode(Box<Expr>),
+    /// Unicode スカラ値からの 1 文字生成 `char_from_code(cp) -> Result<String, String>`。
+    StrCharFromCode {
+        code: Box<Expr>,
+        result_enum_id: EnumId,
+    },
     /// 厳密 10 進整数解析 `parse_int(s) -> Result<int, String>`。
     StrParseInt {
         s: Box<Expr>,
         result_enum_id: EnumId,
     },
+    /// 厳密倍精度浮動小数点解析 `parse_float(s) -> Result<float, String>`。
+    StrParseFloat {
+        s: Box<Expr>,
+        result_enum_id: EnumId,
+    },
+    /// UTF-8 バイト列への変換 `to_utf8_bytes(s) -> Vec<int[b -> 0 <= b && b <= 255]>`。
+    StrToUtf8Bytes(Box<Expr>),
+    /// 厳密 UTF-8 検証付き文字列復元 `from_utf8_bytes(bytes) -> Result<String, String>`。
+    StrFromUtf8Bytes {
+        bytes: Box<Expr>,
+        result_enum_id: EnumId,
+    },
+    /// 整数から倍精度浮動小数点数への変換 `to_float(n) -> float`。
+    IntToFloat(Box<Expr>),
+    /// 浮動小数点絶対値 `abs_float(x) -> float`（`-0.0` は `+0.0` に正規化）。
+    FloatAbs(Box<Expr>),
     /// 浮動小数点平方根 `sqrt(x) -> float`（負の引数は実行時エラー）。
     FloatSqrt(Box<Expr>),
     /// 浮動小数点切り下げ `floor(x) -> int`（`i64` 範囲外は実行時エラー）。
     FloatFloor(Box<Expr>),
+    /// 浮動小数点切り上げ `ceil(x) -> int`（`i64` 範囲外は実行時エラー）。
+    FloatCeil(Box<Expr>),
+    /// 浮動小数点四捨五入（half-away-from-zero）`round(x) -> int`（`i64` 範囲外は実行時エラー）。
+    FloatRound(Box<Expr>),
     /// 可変参照セル生成 `new_ref(init)` / `ref(init)`。
     RefNew(Box<Expr>),
     /// 可変参照セル読み取り `read(cell)`。

@@ -1,4 +1,4 @@
-//! hibana v0.2 一方通行パイプライン統合ファサード。
+//! hibana v0.4 一方通行パイプライン統合ファサード。
 //!
 //! `Source -> Surface AST (衛生マクロ展開) -> HIR (マルチモジュール解決) -> Check/純Rust区間LIAソルバ/単相化 -> Typed Core IR (1-Walk Quick Opt + Validate) -> Backends (Eval / JS / WASM / Native x86-64)`
 
@@ -13,7 +13,7 @@ pub use build_host::{
 pub use hibana_check::cache::{ProofCacheStats, clear_proof_cache, proof_cache_stats};
 pub use hibana_core as core;
 pub use hibana_core::opt::OptStats;
-pub use hibana_eval::{EvalOutput, HostExterns, HostValue};
+pub use hibana_eval::{EvalOutput, HostEffectOutcome, HostExterns, HostValue};
 pub use hibana_native::{NativeCompileStats, TargetOs, VerifyStats};
 pub use hibana_span::{Error, Pos, R, SourceFile, SourceId, Span};
 pub use hibana_syntax::format_source;

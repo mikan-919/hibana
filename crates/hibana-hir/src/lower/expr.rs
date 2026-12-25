@@ -2,8 +2,8 @@
 
 use super::{CtorRef, LowerCtx, TypeDefRef, split_path_mod_and_name};
 use crate::{
-    BUILTIN_CONSOLE_TRAIT, BinaryOp, BuiltinCall, HirExpr, HirExprKind, HirLambdaParam,
-    HirMatchArm, HirPropagateMap, HirWithOpArm, HirWithProvision,
+    BUILTIN_CONSOLE_TRAIT, BUILTIN_STDERR_TRAIT, BinaryOp, BuiltinCall, HirExpr, HirExprKind,
+    HirLambdaParam, HirMatchArm, HirPropagateMap, HirWithOpArm, HirWithProvision,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
@@ -92,6 +92,7 @@ impl LowerCtx {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                type_args,
                 args,
             } => {
                 let mut call_mod = self.cur_mod;
@@ -113,11 +114,16 @@ impl LowerCtx {
                     }
                 }
                 let hrecv = self.lower_expr(receiver)?;
+                let mut htype_args = Vec::with_capacity(type_args.len());
+                for ta in type_args {
+                    htype_args.push(self.lower_type(ta)?);
+                }
                 let hargs = self.lower_expr_list(args)?;
-                if method == "println" && hargs.is_empty() {
+                if htype_args.is_empty() && method == "println" && hargs.is_empty() {
                     return Ok(HirExpr {
                         kind: HirExprKind::CallEffect {
                             trait_id: BUILTIN_CONSOLE_TRAIT,
+                            type_args: Vec::new(),
                             alias: None,
                             method: "println".into(),
                             args: vec![hrecv],
@@ -125,7 +131,19 @@ impl LowerCtx {
                         span,
                     });
                 }
-                if method == "put" && hargs.is_empty() {
+                if htype_args.is_empty() && method == "eprintln" && hargs.is_empty() {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::CallEffect {
+                            trait_id: BUILTIN_STDERR_TRAIT,
+                            type_args: Vec::new(),
+                            alias: None,
+                            method: "eprintln".into(),
+                            args: vec![hrecv],
+                        },
+                        span,
+                    });
+                }
+                if htype_args.is_empty() && method == "put" && hargs.is_empty() {
                     let to_str = HirExpr {
                         kind: HirExprKind::CallBuiltin {
                             builtin: BuiltinCall::ToString,
@@ -136,8 +154,28 @@ impl LowerCtx {
                     return Ok(HirExpr {
                         kind: HirExprKind::CallEffect {
                             trait_id: BUILTIN_CONSOLE_TRAIT,
+                            type_args: Vec::new(),
                             alias: None,
                             method: "println".into(),
+                            args: vec![to_str],
+                        },
+                        span,
+                    });
+                }
+                if htype_args.is_empty() && method == "eput" && hargs.is_empty() {
+                    let to_str = HirExpr {
+                        kind: HirExprKind::CallBuiltin {
+                            builtin: BuiltinCall::ToString,
+                            args: vec![hrecv],
+                        },
+                        span,
+                    };
+                    return Ok(HirExpr {
+                        kind: HirExprKind::CallEffect {
+                            trait_id: BUILTIN_STDERR_TRAIT,
+                            type_args: Vec::new(),
+                            alias: None,
+                            method: "eprintln".into(),
                             args: vec![to_str],
                         },
                         span,
@@ -147,6 +185,7 @@ impl LowerCtx {
                     from_mod: call_mod,
                     receiver: Box::new(hrecv),
                     method: method.clone(),
+                    type_args: htype_args,
                     args: hargs,
                 }
             }

@@ -8,9 +8,12 @@ use crate::os_entry::RuntimeSyms;
 /// CLI 引数・テキスト／バイナリファイル I/O ランタイム `LirFunc` 群を生成して `out` に追記する。
 pub fn build_io_runtime_funcs(syms: &RuntimeSyms, pool: &RodataPool, out: &mut Vec<LirFunc>) {
     out.push(build_rt_env_args(syms));
+    out.push(build_rt_env_var(syms));
     out.push(build_rt_fs_read_text(syms, pool));
+    out.push(build_rt_fs_read_bytes(syms, pool));
     out.push(build_rt_fs_write_text(syms, pool));
     out.push(build_rt_fs_write_bytes(syms, pool));
+    out.push(build_rt_fs_exists(syms));
 }
 
 fn alloc_empty_vec(b: &LirBuilder, syms: &RuntimeSyms) -> VReg {
@@ -395,5 +398,317 @@ fn build_rt_fs_write_bytes(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
     let msg = b.rodata_addr(pool.msg_io_write);
     let err_res = alloc_result_enum(&b, syms, 1, msg);
     b.ret(Some(err_res));
+    b.finish()
+}
+
+fn build_rt_fs_exists(syms: &RuntimeSyms) -> LirFunc {
+    let b = LirBuilder::new(syms.rt_fs_exists, "__rt_fs_exists", Some(RegClass::Gpr));
+    let path_s = b.param(RegClass::Gpr);
+    let cstr = alloc_cstr_from_str(&b, syms, path_s);
+    let ok = b.call_gpr(syms.os_file_exists, vec![cstr]);
+    b.ret(Some(ok));
+    b.finish()
+}
+
+fn build_rt_fs_read_bytes(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
+    let b = LirBuilder::new(
+        syms.rt_fs_read_bytes,
+        "__rt_fs_read_bytes",
+        Some(RegClass::Gpr),
+    );
+    let path_s = b.param(RegClass::Gpr);
+    let _line = b.param(RegClass::Gpr);
+
+    let dash_s = b.rodata_addr(pool.str_minus);
+    let is_dash = b.call_gpr(syms.rt_str_eq, vec![path_s, dash_s]);
+    let fd = b.iconst(0);
+    let need_close = b.iconst(0);
+
+    let open_blk = b.new_block();
+    let check_open = b.new_block();
+    let fail_blk = b.new_block();
+    let init_buf_blk = b.new_block();
+    b.br_if(is_dash, true, init_buf_blk);
+    b.jmp(open_blk);
+
+    b.switch_to(open_blk);
+    let cstr = alloc_cstr_from_str(&b, syms, path_s);
+    let opened = b.call_gpr(syms.os_open_read, vec![cstr]);
+    b.mov(fd, opened);
+    b.mov(need_close, b.iconst(1));
+    b.jmp(check_open);
+
+    b.switch_to(check_open);
+    b.br_cmp(Cond::Eq, fd, b.iconst(-1), fail_blk);
+    b.jmp(init_buf_blk);
+
+    b.switch_to(init_buf_blk);
+    let cap = b.iconst(4096);
+    let len = b.iconst(0);
+    let buf = b.call_gpr(syms.rt_alloc, vec![cap]);
+
+    let read_loop = b.new_block();
+    let grow_chk = b.new_block();
+    let do_read = b.new_block();
+    let after_read = b.new_block();
+    let close_chk = b.new_block();
+    let do_close = b.new_block();
+    let ret_blk = b.new_block();
+    b.jmp(read_loop);
+
+    b.switch_to(read_loop);
+    let rem = b.sub(cap, len);
+    b.br_cmp(Cond::Above, rem, b.iconst(0), do_read);
+    b.jmp(grow_chk);
+
+    b.switch_to(grow_chk);
+    let new_cap = b.mul_imm(cap, 2);
+    let new_buf = b.call_gpr(syms.rt_alloc, vec![new_cap]);
+    b.call_void(syms.rt_memcpy, vec![new_buf, buf, len]);
+    b.mov(buf, new_buf);
+    b.mov(cap, new_cap);
+    b.jmp(do_read);
+
+    b.switch_to(do_read);
+    let dst_p = b.add(buf, len);
+    let avail = b.sub(cap, len);
+    let n = b.call_gpr(syms.os_read_fd, vec![fd, dst_p, avail]);
+    b.br_cmp(Cond::Lt, n, b.iconst(0), fail_blk);
+    b.br_if(n, false, close_chk);
+    b.jmp(after_read);
+
+    b.switch_to(after_read);
+    b.mov(len, b.add(len, n));
+    b.jmp(read_loop);
+
+    b.switch_to(close_chk);
+    b.br_if(need_close, true, do_close);
+    b.jmp(ret_blk);
+
+    b.switch_to(do_close);
+    let _ = b.call_gpr(syms.os_close_fd, vec![fd]);
+    b.jmp(ret_blk);
+
+    b.switch_to(ret_blk);
+    let hdr = b.call_gpr(syms.rt_alloc, vec![b.iconst(24)]);
+    b.store(hdr, 0, len, MemWidth::U64);
+    b.store(hdr, 8, len, MemWidth::U64);
+    b.store(hdr, 16, buf, MemWidth::U64);
+    let ok_res = alloc_result_enum(&b, syms, 0, hdr);
+    b.ret(Some(ok_res));
+
+    b.switch_to(fail_blk);
+    let msg = b.rodata_addr(pool.msg_io_read);
+    let err_res = alloc_result_enum(&b, syms, 1, msg);
+    b.ret(Some(err_res));
+    b.finish()
+}
+
+fn build_rt_env_var(syms: &RuntimeSyms) -> LirFunc {
+    let b = LirBuilder::new(syms.rt_env_var, "__rt_env_var", Some(RegClass::Gpr));
+    let key_s = b.param(RegClass::Gpr);
+
+    let klen = b.load(key_s, 0, MemWidth::U64);
+    let kraw = b.add_imm(key_s, 8);
+
+    let ret_none = b.new_block();
+    let validate_key_init = b.new_block();
+    let validate_key_cond = b.new_block();
+    let validate_key_body = b.new_block();
+    let validate_key_step = b.new_block();
+    let dispatch_os = b.new_block();
+    let linux_blk = b.new_block();
+    let l_outer = b.new_block();
+    let l_cmp_cond = b.new_block();
+    let l_cmp_body = b.new_block();
+    let l_cmp_step = b.new_block();
+    let l_chk_eq = b.new_block();
+    let l_next_entry = b.new_block();
+    let l_found_init = b.new_block();
+    let l_vlen_cond = b.new_block();
+    let l_vlen_step = b.new_block();
+    let l_ret_some = b.new_block();
+    let win_blk = b.new_block();
+    let w_outer = b.new_block();
+    let w_cmp_init = b.new_block();
+    let w_cmp_cond = b.new_block();
+    let w_cmp_body = b.new_block();
+    let w_cmp_step = b.new_block();
+    let w_chk_eq = b.new_block();
+    let w_skip_cond = b.new_block();
+    let w_skip_step = b.new_block();
+    let w_next_entry = b.new_block();
+    let w_found_init = b.new_block();
+    let w_vlen_cond = b.new_block();
+    let w_vlen_step = b.new_block();
+    let w_ret_some = b.new_block();
+    let w_ret_none = b.new_block();
+
+    b.br_if(klen, false, ret_none);
+    b.jmp(validate_key_init);
+
+    b.switch_to(validate_key_init);
+    let ki = b.iconst(0);
+    b.jmp(validate_key_cond);
+
+    b.switch_to(validate_key_cond);
+    b.br_cmp(Cond::Below, ki, klen, validate_key_body);
+    b.jmp(dispatch_os);
+
+    b.switch_to(validate_key_body);
+    let kb = b.load(b.add(kraw, ki), 0, MemWidth::U8);
+    b.br_if(kb, false, ret_none);
+    b.br_cmp(Cond::Eq, kb, b.iconst(i64::from(b'=')), ret_none);
+    b.jmp(validate_key_step);
+
+    b.switch_to(validate_key_step);
+    b.mov(ki, b.add_imm(ki, 1));
+    b.jmp(validate_key_cond);
+
+    b.switch_to(dispatch_os);
+    let env_blk = b.call_gpr(syms.os_get_env_block, vec![]);
+    b.br_if(env_blk, true, win_blk);
+    b.jmp(linux_blk);
+
+    // ---- Linux: GlobalSlot::LinuxEnvp の NULL 終端 char** 走査 ----
+    b.switch_to(linux_blk);
+    let envp = b.gload(GlobalSlot::LinuxEnvp);
+    b.br_if(envp, false, ret_none);
+    let idx = b.iconst(0);
+    let entry = b.iconst(0);
+    let j = b.iconst(0);
+    let vptr = b.iconst(0);
+    let vlen = b.iconst(0);
+    b.jmp(l_outer);
+
+    b.switch_to(l_outer);
+    b.mov(
+        entry,
+        b.load(b.add(envp, b.mul_imm(idx, 8)), 0, MemWidth::U64),
+    );
+    b.br_if(entry, false, ret_none);
+    b.mov(j, b.iconst(0));
+    b.jmp(l_cmp_cond);
+
+    b.switch_to(l_cmp_cond);
+    b.br_cmp(Cond::Below, j, klen, l_cmp_body);
+    b.jmp(l_chk_eq);
+
+    b.switch_to(l_cmp_body);
+    let eb = b.load(b.add(entry, j), 0, MemWidth::U8);
+    let rk = b.load(b.add(kraw, j), 0, MemWidth::U8);
+    b.br_cmp(Cond::Ne, eb, rk, l_next_entry);
+    b.jmp(l_cmp_step);
+
+    b.switch_to(l_cmp_step);
+    b.mov(j, b.add_imm(j, 1));
+    b.jmp(l_cmp_cond);
+
+    b.switch_to(l_chk_eq);
+    let eqb = b.load(b.add(entry, klen), 0, MemWidth::U8);
+    b.br_cmp(Cond::Eq, eqb, b.iconst(i64::from(b'=')), l_found_init);
+    b.jmp(l_next_entry);
+
+    b.switch_to(l_next_entry);
+    b.mov(idx, b.add_imm(idx, 1));
+    b.jmp(l_outer);
+
+    b.switch_to(l_found_init);
+    b.mov(vptr, b.add_imm(b.add(entry, klen), 1));
+    b.mov(vlen, b.iconst(0));
+    b.jmp(l_vlen_cond);
+
+    b.switch_to(l_vlen_cond);
+    let vb = b.load(b.add(vptr, vlen), 0, MemWidth::U8);
+    b.br_if(vb, true, l_vlen_step);
+    b.jmp(l_ret_some);
+
+    b.switch_to(l_vlen_step);
+    b.mov(vlen, b.add_imm(vlen, 1));
+    b.jmp(l_vlen_cond);
+
+    b.switch_to(l_ret_some);
+    let val_s = b.call_gpr(syms.rt_str_from_raw, vec![vptr, vlen]);
+    let some_res = alloc_result_enum(&b, syms, 1, val_s);
+    b.ret(Some(some_res));
+
+    // ---- Windows: GetEnvironmentStringsA 二重 NUL 終端ブロック走査 ----
+    b.switch_to(win_blk);
+    let wp = b.gpr();
+    b.mov(wp, env_blk);
+    let wj = b.iconst(0);
+    let wvptr = b.iconst(0);
+    let wvlen = b.iconst(0);
+    b.jmp(w_outer);
+
+    b.switch_to(w_outer);
+    let wf = b.load(wp, 0, MemWidth::U8);
+    b.br_if(wf, false, w_ret_none);
+    b.jmp(w_cmp_init);
+
+    b.switch_to(w_cmp_init);
+    b.mov(wj, b.iconst(0));
+    b.jmp(w_cmp_cond);
+
+    b.switch_to(w_cmp_cond);
+    b.br_cmp(Cond::Below, wj, klen, w_cmp_body);
+    b.jmp(w_chk_eq);
+
+    b.switch_to(w_cmp_body);
+    let web = b.load(b.add(wp, wj), 0, MemWidth::U8);
+    let wrk = b.load(b.add(kraw, wj), 0, MemWidth::U8);
+    b.br_cmp(Cond::Ne, web, wrk, w_skip_cond);
+    b.jmp(w_cmp_step);
+
+    b.switch_to(w_cmp_step);
+    b.mov(wj, b.add_imm(wj, 1));
+    b.jmp(w_cmp_cond);
+
+    b.switch_to(w_chk_eq);
+    let weqb = b.load(b.add(wp, klen), 0, MemWidth::U8);
+    b.br_cmp(Cond::Eq, weqb, b.iconst(i64::from(b'=')), w_found_init);
+    b.jmp(w_skip_cond);
+
+    b.switch_to(w_skip_cond);
+    let wsb = b.load(wp, 0, MemWidth::U8);
+    b.br_if(wsb, true, w_skip_step);
+    b.jmp(w_next_entry);
+
+    b.switch_to(w_skip_step);
+    b.mov(wp, b.add_imm(wp, 1));
+    b.jmp(w_skip_cond);
+
+    b.switch_to(w_next_entry);
+    b.mov(wp, b.add_imm(wp, 1));
+    b.jmp(w_outer);
+
+    b.switch_to(w_found_init);
+    b.mov(wvptr, b.add_imm(b.add(wp, klen), 1));
+    b.mov(wvlen, b.iconst(0));
+    b.jmp(w_vlen_cond);
+
+    b.switch_to(w_vlen_cond);
+    let wvb = b.load(b.add(wvptr, wvlen), 0, MemWidth::U8);
+    b.br_if(wvb, true, w_vlen_step);
+    b.jmp(w_ret_some);
+
+    b.switch_to(w_vlen_step);
+    b.mov(wvlen, b.add_imm(wvlen, 1));
+    b.jmp(w_vlen_cond);
+
+    b.switch_to(w_ret_some);
+    let wval_s = b.call_gpr(syms.rt_str_from_raw, vec![wvptr, wvlen]);
+    let _ = b.call_gpr(syms.os_free_env_block, vec![env_blk]);
+    let wsome_res = alloc_result_enum(&b, syms, 1, wval_s);
+    b.ret(Some(wsome_res));
+
+    b.switch_to(w_ret_none);
+    let _ = b.call_gpr(syms.os_free_env_block, vec![env_blk]);
+    b.jmp(ret_none);
+
+    b.switch_to(ret_none);
+    let none_p = b.call_gpr(syms.rt_alloc, vec![b.iconst(8)]);
+    b.store(none_p, 0, b.iconst(0), MemWidth::U64);
+    b.ret(Some(none_p));
     b.finish()
 }

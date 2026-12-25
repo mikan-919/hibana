@@ -1,6 +1,6 @@
 //! ジェネリック関数呼び出し推論・単相化発火、`?` 早期リターン伝播、二項演算（`Eq` / Z3 ゼロ除算・オーバーフロー証明）。
 
-use crate::closure::{find_effect_call_arg_expr_in_expr, recover_ty_from_mono_key};
+use crate::closure::find_effect_call_arg_expr_in_expr;
 use crate::mono::{CheckedExpr, FnChecker};
 use crate::refine::cast_expr_rep;
 use crate::smt::{SymTerm, SymVar};
@@ -100,10 +100,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                     && let HirTypeKind::Param(tp) = type_args[0].kind
                                     && !subst.types.contains_key(&tp)
                                 {
-                                    if let Some(mk) = inst.type_args.first()
-                                        && let Some(recovered) = recover_ty_from_mono_key(mk)
-                                    {
-                                        subst.types.insert(tp, recovered);
+                                    if let Some(ct) = inst.type_args.first() {
+                                        subst.types.insert(tp, ct.to_ty());
                                     } else if let Some(eff_arg) =
                                         find_effect_call_arg_expr_in_expr(a, *trait_id)
                                         && let Ok(checked_eff_arg) = self.check_expr(eff_arg, None)
@@ -179,7 +177,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
-    fn try_partially_resolve_param_hint(
+    pub(crate) fn try_partially_resolve_param_hint(
         &mut self,
         hty: &HirType,
         subst: &SubstEnv,

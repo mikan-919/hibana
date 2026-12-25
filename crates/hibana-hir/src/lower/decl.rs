@@ -3,11 +3,11 @@
 use super::{LowerCtx, TypeDefRef, check_alias_cycles};
 use crate::loader::LoadedModule;
 use crate::{
-    AssocOwner, BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BinaryOp,
-    BuiltinCall, ENTRY_MODULE, HirBlock, HirEffectParam, HirEnum, HirExpr, HirExprKind,
-    HirExternFn, HirExternFnId, HirFn, HirImpl, HirImplMethod, HirModuleInfo, HirParam, HirProgram,
-    HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType, HirTypeAlias, HirTypeKind,
-    HirTypeParam, HirVariant,
+    AssocOwner, BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT,
+    BUILTIN_STDERR_TRAIT, BinaryOp, BuiltinCall, ENTRY_MODULE, HirBlock, HirEffectParam, HirEnum,
+    HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirImpl, HirImplMethod, HirModuleInfo,
+    HirParam, HirProgram, HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType,
+    HirTypeAlias, HirTypeKind, HirTypeParam, HirVariant,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
@@ -136,6 +136,35 @@ impl LowerCtx {
                     )],
                     ret: HirType {
                         kind: HirTypeKind::Never,
+                        span: default_span,
+                    },
+                    effects: Some(Vec::new()),
+                    default_body: None,
+                    span: default_span,
+                }],
+                span: default_span,
+            },
+            HirTrait {
+                id: BUILTIN_STDERR_TRAIT,
+                module: ENTRY_MODULE,
+                is_pub: true,
+                is_capability: true,
+                name: "Stderr".into(),
+                type_params: Vec::new(),
+                super_traits: Vec::new(),
+                methods: vec![HirTraitMethod {
+                    name: "eprintln".into(),
+                    self_local: None,
+                    params: vec![(
+                        self.fresh_local(),
+                        "msg".into(),
+                        HirType {
+                            kind: HirTypeKind::Str,
+                            span: default_span,
+                        },
+                    )],
+                    ret: HirType {
+                        kind: HirTypeKind::Unit,
                         span: default_span,
                     },
                     effects: Some(Vec::new()),

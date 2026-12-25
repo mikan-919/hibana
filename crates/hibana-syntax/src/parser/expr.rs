@@ -1,11 +1,8 @@
-//! 式の構文解析（`**` 右結合べき乗・式位置マクロ照合）。
+//! 式の構文解析（`**` 右結合べき乗・後置 `?`/`.`・型引数付き UFCS・式位置マクロ照合）。
 
-use super::{Parser, parse_sub_expr, split_opt_module};
-use crate::ast::{
-    BinaryOp, Block, Expr, ExprKind, MatchArm, PropagateMap, TemplatePart, TypeExpr, UnaryOp,
-    WithOpArm, WithProvision,
-};
-use crate::lexer::{SyntaxContext, Tok, TokTemplatePart};
+use super::{Parser, parse_sub_expr};
+use crate::ast::{BinaryOp, Expr, ExprKind, MatchArm, TemplatePart, TypeExpr, UnaryOp};
+use crate::lexer::{Tok, TokTemplatePart};
 use hibana_span::{Error, R};
 
 impl<'a> Parser<'a> {
@@ -183,7 +180,7 @@ impl<'a> Parser<'a> {
     fn parse_postfix(&mut self) -> R<Expr> {
         let mut expr = self.parse_primary()?;
         loop {
-            if self.cur().nl_before && !self.is_punct(".") {
+            if self.cur().nl_before && !self.is_punct(".") && !self.is_punct("?") {
                 break;
             }
             if self.eat_punct("?") {
@@ -222,9 +219,11 @@ impl<'a> Parser<'a> {
                             span,
                         };
                     }
-                    Tok::Ident(_) => {
-                        let (name, fspan) = self.expect_ident()?;
-                        if !self.cur().nl_before && self.eat_punct("(") {
+                    Tok::Ident(_) | Tok::Kw("exit") => {
+                        let (name, fspan) = self.expect_member_name()?;
+                        let type_args = self.try_parse_call_type_args().unwrap_or_default();
+                        if !type_args.is_empty() || (!self.cur().nl_before && self.is_punct("(")) {
+                            self.expect_punct("(")?;
                             let args = self.parse_arg_list(")")?;
                             let end = self.expect_punct(")")?;
                             let span = expr.span.merge(end);
@@ -232,6 +231,7 @@ impl<'a> Parser<'a> {
                                 kind: ExprKind::MethodCall {
                                     receiver: Box::new(expr),
                                     method: name,
+                                    type_args,
                                     args,
                                 },
                                 span,
@@ -293,7 +293,7 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
-    fn parse_arg_list(&mut self, close: &str) -> R<Vec<Expr>> {
+    pub(crate) fn parse_arg_list(&mut self, close: &str) -> R<Vec<Expr>> {
         let saved = self.allow_struct_lit;
         self.allow_struct_lit = true;
         let mut args = Vec::new();
@@ -308,11 +308,18 @@ impl<'a> Parser<'a> {
     }
 
     fn try_parse_call_type_args(&mut self) -> Option<Vec<TypeExpr>> {
-        if self.cur().nl_before || !self.is_punct("<") {
+        if self.cur().nl_before {
             return None;
         }
         let checkpoint = self.pos;
-        self.bump();
+        if self.eat_punct("::") {
+            if self.cur().nl_before || !self.eat_punct("<") {
+                self.pos = checkpoint;
+                return None;
+            }
+        } else if !self.eat_punct("<") {
+            return None;
+        }
         let mut targs = Vec::new();
         while !self.is_punct(">") && !self.at_eof() {
             let Ok(ty) = self.parse_type() else {
@@ -618,271 +625,6 @@ impl<'a> Parser<'a> {
                 arms,
             },
             span: start.merge(end),
-        })
-    }
-
-    fn is_question_map_block(&self) -> bool {
-        if !self.is_punct("{") {
-            return false;
-        }
-        match self.peek_tok(1) {
-            Tok::Punct("->") => true,
-            Tok::Ident(_) => self.peek_tok(2) == &Tok::Punct("->"),
-            _ => false,
-        }
-    }
-
-    fn parse_question_map_block(&mut self) -> R<PropagateMap> {
-        let start = self.expect_punct("{")?;
-        let binder = if self.eat_punct("->") {
-            None
-        } else {
-            let (name, ctx, _) = self.expect_ident_ctx()?;
-            self.expect_punct("->")?;
-            Some((name, ctx))
-        };
-        let saved = self.allow_struct_lit;
-        self.allow_struct_lit = true;
-        let (stmts, tail) = self.parse_block_contents("}")?;
-        self.allow_struct_lit = saved;
-        let end = self.expect_punct("}")?;
-        let span = start.merge(end);
-        Ok(PropagateMap {
-            binder,
-            body: Block { stmts, tail, span },
-            span,
-        })
-    }
-
-    fn is_brace_lambda(&self) -> bool {
-        if !self.is_punct("{") {
-            return false;
-        }
-        if self.peek_tok(1) == &Tok::Punct("->") {
-            return true;
-        }
-        let mut k = 1usize;
-        loop {
-            let Tok::Ident(_) = self.peek_tok(k) else {
-                return false;
-            };
-            k += 1;
-            if self.peek_tok(k) == &Tok::Punct(":") {
-                k += 1;
-                // 型注釈を走査（`<...>`, `(...)`, `[...]` のネストおよび関数型 `->`、`with ...` を通過）
-                let mut angle = 0usize;
-                let mut paren = 0usize;
-                let mut bracket = 0usize;
-                let mut saw_any = false;
-                loop {
-                    match self.peek_tok(k) {
-                        Tok::Eof | Tok::Punct("{" | "}" | ";") => return false,
-                        Tok::Punct("<") => {
-                            saw_any = true;
-                            angle += 1;
-                            k += 1;
-                        }
-                        Tok::Punct(">") if angle > 0 => {
-                            angle -= 1;
-                            k += 1;
-                        }
-                        Tok::Punct("(") => {
-                            saw_any = true;
-                            paren += 1;
-                            k += 1;
-                        }
-                        Tok::Punct(")") if paren > 0 => {
-                            paren -= 1;
-                            k += 1;
-                        }
-                        Tok::Punct("[") => {
-                            saw_any = true;
-                            bracket += 1;
-                            k += 1;
-                        }
-                        Tok::Punct("]") if bracket > 0 => {
-                            bracket -= 1;
-                            k += 1;
-                        }
-                        Tok::Punct(",") if angle == 0 && paren == 0 && bracket == 0 => break,
-                        Tok::Punct("->") if angle == 0 && paren == 0 && bracket == 0 => {
-                            // 直前が `)` でないならラムダ本体の `->`。直前が `)` なら関数型 `(A) -> B` の可能性を確認:
-                            // `Parser::parse_brace_lambda` で実際に `parse_type` を試して判定できるよう、ここでは checkpoint 試行を使う。
-                            return self.probe_brace_lambda_with_types();
-                        }
-                        _ => {
-                            saw_any = true;
-                            k += 1;
-                        }
-                    }
-                }
-                if !saw_any {
-                    return false;
-                }
-            }
-            match self.peek_tok(k) {
-                Tok::Punct("->") => return true,
-                Tok::Punct(",") => {
-                    k += 1;
-                    if self.peek_tok(k) == &Tok::Punct("->") {
-                        return true;
-                    }
-                }
-                _ => return false,
-            }
-        }
-    }
-
-    fn probe_brace_lambda_with_types(&self) -> bool {
-        let mut probe = Parser {
-            tokens: self.tokens.clone(),
-            pos: self.pos + 1,
-            allow_struct_lit: true,
-            macro_env: None,
-            in_macro_def: self.in_macro_def,
-            in_template_expansion: false,
-        };
-        if probe.eat_punct("->") {
-            return true;
-        }
-        loop {
-            if probe.expect_ident().is_err() {
-                return false;
-            }
-            if probe.eat_punct(":") && probe.parse_type().is_err() {
-                return false;
-            }
-            if probe.eat_punct("->") {
-                return true;
-            }
-            if !probe.eat_punct(",") {
-                return false;
-            }
-            if probe.eat_punct("->") {
-                return true;
-            }
-        }
-    }
-
-    fn parse_brace_lambda(&mut self) -> R<Expr> {
-        let start = self.expect_punct("{")?;
-        let mut params: Vec<(String, SyntaxContext, Option<TypeExpr>)> = Vec::new();
-        if !self.eat_punct("->") {
-            loop {
-                let (pname, pctx, _) = self.expect_ident_ctx()?;
-                let pty = if self.eat_punct(":") {
-                    Some(self.parse_type()?)
-                } else {
-                    None
-                };
-                params.push((pname, pctx, pty));
-                if self.eat_punct("->") {
-                    break;
-                }
-                self.expect_punct(",")?;
-                if self.eat_punct("->") {
-                    break;
-                }
-            }
-        }
-        let saved = self.allow_struct_lit;
-        self.allow_struct_lit = true;
-        let (stmts, tail) = self.parse_block_contents("}")?;
-        self.allow_struct_lit = saved;
-        let end = self.expect_punct("}")?;
-        let span = start.merge(end);
-        Ok(Expr {
-            kind: ExprKind::Lambda {
-                params,
-                ret: None,
-                body: Block { stmts, tail, span },
-            },
-            span,
-        })
-    }
-
-    fn parse_with_expr(&mut self) -> R<Expr> {
-        let start = self.expect_kw("with")?;
-        let mut provisions = Vec::new();
-        loop {
-            let (path, ctx, pstart) = self.parse_ident_path_ctx()?;
-            let (module, cap_name) = split_opt_module(path, pstart)?;
-            let mut type_args = Vec::new();
-            if !self.cur().nl_before && self.eat_punct("<") {
-                while !self.is_punct(">") && !self.at_eof() {
-                    type_args.push(self.parse_type()?);
-                    if !self.eat_punct(",") {
-                        break;
-                    }
-                }
-                self.expect_punct(">")?;
-            }
-            if self.is_punct("(") {
-                return self.err("v0.3 では 'with Cap(...) { ... }' は廃止されました。'with Cap { op(x) -> ... } in { ... }' を使ってください");
-            }
-            self.expect_punct("{")?;
-            let mut arms = Vec::new();
-            self.skip_semi();
-            while !self.is_punct("}") && !self.at_eof() {
-                let (op_name, arm_start) = self.expect_ident()?;
-                self.expect_punct("(")?;
-                let mut params = Vec::new();
-                while !self.is_punct(")") && !self.at_eof() {
-                    let (pname, pctx, _) = self.expect_ident_ctx()?;
-                    let pty = if self.eat_punct(":") {
-                        Some(self.parse_type()?)
-                    } else {
-                        None
-                    };
-                    params.push((pname, pctx, pty));
-                    if !self.eat_punct(",") {
-                        break;
-                    }
-                }
-                self.expect_punct(")")?;
-                self.expect_punct("->")?;
-                let saved = self.allow_struct_lit;
-                self.allow_struct_lit = true;
-                let arm_body = if self.is_punct("{") && !self.is_brace_lambda() {
-                    self.parse_block()?
-                } else {
-                    let e = self.parse_expr()?;
-                    let esp = e.span;
-                    Block {
-                        stmts: Vec::new(),
-                        tail: Some(Box::new(e)),
-                        span: esp,
-                    }
-                };
-                self.allow_struct_lit = saved;
-                let arm_span = arm_start.merge(arm_body.span);
-                arms.push(WithOpArm {
-                    op_name,
-                    params,
-                    body: arm_body,
-                    span: arm_span,
-                });
-                let _ = self.eat_punct(",") || self.eat_punct(";");
-            }
-            let pend = self.expect_punct("}")?;
-            provisions.push(WithProvision {
-                module,
-                cap_name,
-                type_args,
-                ctx,
-                arms,
-                span: pstart.merge(pend),
-            });
-            if !self.eat_punct(",") {
-                break;
-            }
-        }
-        self.expect_kw("in")?;
-        let body = self.parse_block()?;
-        let span = start.merge(body.span);
-        Ok(Expr {
-            kind: ExprKind::With { provisions, body },
-            span,
         })
     }
 }

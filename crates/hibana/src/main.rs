@@ -79,7 +79,13 @@ fn run_eval(path: &str, prog_args: &[String]) {
         prog_args,
     );
     match hibana::eval_with_host(&src, base_dir, &host) {
-        Ok(out) => print!("{}", out.stdout),
+        Ok(out) => {
+            eprint!("{}", out.stderr);
+            print!("{}", out.stdout);
+            if let Some(code) = out.exit_code {
+                process::exit(code);
+            }
+        }
         Err(e) => {
             eprintln!("エラー: {e}");
             process::exit(1);

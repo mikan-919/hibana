@@ -12,7 +12,7 @@ pub struct InstructionTopic {
     pub body: &'static str,
 }
 
-pub const QUICKSTART: &str = r#"# hibana v0.3 エージェント説明書 (Quickstart & Topic Router)
+pub const QUICKSTART: &str = r#"# hibana v0.4 エージェント説明書 (Quickstart & Topic Router)
 
 hibana は外部依存ゼロの静的型付け言語です。細分化型（コンパイル時区間・線形算術証明と物理アンボクシング）、`capability` と `with ... in` による代数的効果・色なし非同期、`Result`/`Option` と `Fail<E>` を統合した `?` / `? { ... }` / `try { ... }`（クロージャ貫通対応）、UFCS（統一関数呼び出し構文）、単相化ジェネリクス、`trait`、衛生構文マクロを持ち、単一ソースから Interpreter / JS (ESM) / WebAssembly / Linux ELF64 / Windows PE32+ `.exe` を出力します。
 
@@ -29,7 +29,7 @@ hibana は外部依存ゼロの静的型付け言語です。細分化型（コ�
 7. **`?` / `? { ... }` / `try { ... }` と `Fail<E>` の統合**: `expr?`（およびエラー変換 `res ? { e -> ... }` / `opt ? { -> err }`）は `Fail<E>` を送出するため、`xs.map({ s -> s.parse_int()? })` のように高階関数のクロージャをそのまま貫通します。戻り値型が `Result<T, E>` / `Option<T>` の関数や `try { ... }` ブロックが自動捕捉します。
 8. **`async` / `.await` / `Promise` は存在しない（色なし非同期）**: 非同期処理は `with Async`（`Async::sleep_ms`, `Async::yield_now`, `all`, `std::join`, 非同期 `extern`）を通常の同期コードと同じ見た目で呼びます。
 9. **ゼロ除算と配列添字はコンパイル時証明が必須**: `a / b` には `b != 0`、`v[i]` には `0 <= i && i < v.len()` の証明が要ります（安全取り出しには `v.get(i)` / `v.first()` / `v.last()` -> `Option<T>` も使えます）。
-10. **標準出力は `put(値)` / `値.put()` または `println(文字列)`**: どちらも `Console::println` に解決され、`main` と `test` では自動提供されます。
+10. **標準出力は `put(値)` / `println(文字列)`、標準エラー出力は `eput(値)` / `eprintln(文字列)`**: `Console::println` と `Stderr::eprintln` に解決され、`main` と `test` では自動提供されます（`with Console` / `with Stderr` で捕捉・差し替え可）。
 
 ## 2. 最小完動コードとエージェント自己検証ループ
 
@@ -80,9 +80,9 @@ pub const TOPIC_SYNTAX: &str = r#"# [syntax] 基本構文・UFCS・ラムダ・�
 
 ## 関数・UFCS・ブレースラムダ・`Ref<T>`
 
-- 不変束縛は `let x = 1`、再代入可能変数は `let mut x = 1`（更新は `x = x + 1`）。
-- **UFCS（統一関数呼び出し構文）**: `x.f(a, b)` は型の関連関数・`trait` メソッド・現在モジュールで可視な自由関数 `f(x, a, b)`・組込プリミティブ（`len`, `push`, `set_at`, `split`, `slice`, `starts_with`, `chars`, `code`, `parse_int`, `sqrt`, `floor`, `to_string`, `put`, `println`）へ統一解決されます。
-- **ブレースラムダ**: `{ x -> x + 1 }`、`{ a: int, b: int -> a + b }`、0 引数 `{ -> 42 }`。複数文本体 `{ x -> let y = x * 2; y + 1 }` もそのまま書けます。
+- 不変束縛は `let x = 1`、再代入可能変数は `let mut x = 1`（更新は `x = x + 1` または複合代入 `x += 1`, `-=`, `*=`, `/=`, `%=`）。`float` は指数表記（`1e-3`, `2.5e+4`）に対応します。
+- **UFCS（統一関数呼び出し構文）**: `x.f(a, b)`（および型引数付き `x.f<T>(a)` / `x.f::<T>(a)`、構造体の関数型フィールド `s.cb(a)`）は型の関連関数・`trait` メソッド・現在モジュールで可視な自由関数 `f(x, a, b)`・組込プリミティブへ統一解決されます。
+- **ブレースラムダ**: `{ x -> x + 1 }`、`{ a: int, b: int -> a + b }`、0 引数 `{ -> 42 }`。ローカル束縛 `let f = { s -> s.trim() }` の引数型も同一ブロック内の後続呼び出し・高階関数渡しから自動推論されます。
 - 外側のローカル変数は値キャプチャされ、外側の `let mut` へのクロージャ内再代入はコンパイルエラーになります。共有状態は `let c = Ref::new(0)` を作り `c.get()` / `c.set(1)` / `c.update({ n -> n + 1 })` で更新します。
 
 ## `struct` / `enum` / `match` / `?`・`? { ... }`・`try { ... }`
@@ -306,22 +306,25 @@ pub const TOPIC_STDLIB: &str = r#"# [stdlib] 組込関数・標準ライブラ�
 
 ## 常時使えるプレリュード・組込操作（`use` 不要、UFCS 対応）
 
-- **出力・停止**: `put(any)` / `any.put()`、`println(str)` / `str.println()`、`Console::println(str)`、`panic(msg) -> never`、`Fail::fail(err) -> never`
-- **エラー・細分化昇格**: `Result<T, E>` (`Ok`, `Err`), `parse_int(s)` / `s.parse_int() -> Result<int, String>`, `refine<T>(val) -> Result<T, String>`
-- **配列 (`Vec<T>`)**: `v.len()`、`v.push(elem)`、`v.set_at(idx, elem)`（`0 <= idx < v.len()` 証明必須）
-- **文字列 (`String`)**: `s.len()`、`s.split(sep)`、`s.slice(start, end)`、`s.starts_with(prefix)`、`s.chars()`、`ch.code()`、`val.to_string()`
+- **出力・停止**: `put(any)` / `println(str)` (`Console::println`), `eput(any)` / `eprintln(str)` (`Stderr::eprintln`), `panic(msg) -> never`, `Fail::fail(err) -> never`
+- **数値・変換・細分化昇格**: `to_float(n)` (`int -> float`), `parse_int(s)`, `parse_float(s)`, `abs(n) -> int[r -> r >= 0]`, `refine<T>(val) -> Result<T, String>`
+- **配列 (`Vec<T>`)**: `v.len()`、`v.push(elem)`（Tail-Claim による償却 $O(1)$ 永続追記）、`v.set_at(idx, elem)`（`0 <= idx < v.len()` 証明必須）、`v.contains(elem)`
+- **文字列・UTF-8 (`String`)**: `s.len()`、`s.split(sep)`、`s.slice(start, end)`、`s.starts_with(prefix)`、`s.ends_with(suffix)`、`s.contains(needle)` / `str_contains(s, needle)`、`s.index_of(needle) -> Option<int[i -> i >= 0]>`、`s.replace(from, to)`、`xs.join_str(sep)`、`s.chars()`、`ch.code()`、`char_from_code(cp) -> Result<String, String>`、`s.to_utf8_bytes() -> Vec<Byte>`、`from_utf8_bytes(bytes) -> Result<String, String>`、`val.to_string()`
 - **可変参照 (`Ref<T>`)**: `Ref::new(init) -> Ref<T>`、`r.get() -> T`、`r.set(val)`、`r.update({ x -> ... })`（`use std` 時）
 - **非同期・並行 (`with Async`)**: `Async::sleep_ms(ms)`、`Async::yield_now()`、`all(vec_of_thunks) -> Vec<T>`
 
 ## 標準モジュール
 
 - **`use std`**（または `use std -> *`）:
-  - 型・トレイト: `Option<A> { None, Some(A) }`, `Result<A, E> { Ok(A), Err(E) }`, `Pair<A, B> { first: A, second: B }`, `Eq`, `Ord`, `Display`
-  - 関数（すべて UFCS `x.fn(...)` 可）: `Option::unwrap`, `Result::unwrap`, `unwrap_or(o, default)`, `Ref::update(r, f)`, `max(a, b)`, `min(a, b)`, `contains(xs, x)`, `assert(cond)`, `assert_eq(got, want)`, `map(xs, f)`, `filter(xs, f)`, `fold(xs, init, f)`, `find(xs, f)`, `some(xs, f)`, `every(xs, f)`, `range(a, b)`, `sum(xs)`, `concat(a, b)`, `reverse(xs)`, `get(xs, idx) -> Option<A>`, `first(xs) -> Option<A>`, `last(xs) -> Option<A>`, `trim(s) -> String`, `join(left_thunk, right_thunk)`
-- **`use std::math`**: `math::sqrt(x)` / `x.sqrt()`, `math::floor(x)` / `x.floor()`
+  - 型・トレイト: `Option<A> { None, Some(A) }`, `Result<A, E> { Ok(A), Err(E) }`, `Pair<A, B> { first: A, second: B }`, `Map<K, V>`, `Set<K>`, `Eq`, `Ord`（`int`/`float`/`String`/`bool` 実装済み）, `Display`
+  - 関数（すべて UFCS `x.fn(...)` 可）: `Option::{is_some, is_none, unwrap, unwrap_or}`, `Result::{is_ok, is_err, unwrap, unwrap_or}`, `Map::{empty, len, is_empty, get, contains_key, insert, remove, keys, values, entries, from_entries}`, `Set::{empty, len, is_empty, contains, insert, remove, values, to_vec, from_vec}`, `Ref::update`, `max`, `min`, `contains`, `assert`, `assert_eq`, `map`, `filter`, `fold`, `find`, `some`, `every`, `range`, `sum`, `concat`, `reverse`, `get`, `first`, `last`, `trim`, `replace`, `join_str`, `join`
+- **`use std::collections`**: `Map<K, V>`, `Set<K>`（`std` からも直接利用可能）
+- **`use std::math`**: `math::abs_float(x)`, `math::sqrt(x)`, `math::floor(x)`, `math::ceil(x)`, `math::round(x)`
 - **`use std::env -> { Env }` / `use std::fs -> { Fs }`**（CLI / ファイル I/O ケイパビリティ。`with Env { ... } in` / `with Fs { ... } in` でモック差し替え可）:
-  - `Env::args() -> Vec<String>`
+  - `Env::args() -> Vec<String>`, `Env::var(name: String) -> Option<String>`, `Env::exit(code: int) -> never`
+  - `Fs::exists(path: String) -> bool`
   - `Fs::read_text(path: String) -> Result<String, String>`（`path == '-'` で標準入力全文読取）
+  - `Fs::read_bytes(path: String) -> Result<Vec<Byte>, String>`（`path == '-'` で標準入力バイナリ読取）
   - `Fs::write_text(path: String, text: String) -> Result<unit, String>`
   - `Fs::write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String>`
 - **`use std::build -> { Build, Byte }`**（ビルドスクリプト・テスト専用ケイパビリティ）:
@@ -507,7 +510,7 @@ pub fn render_skill_markdown() -> String {
     let mut out = String::from(
         "---\n\
 name: hibana\n\
-description: Write, verify, test, and cross-compile programs in the hibana v0.3 programming language (UFCS, refinement types with compile-time interval/LIA proofs, separated `trait` and `capability` with `with ... in`, `?` / `try` unifying Result/Option and Fail<E> across closures, colorless async, hygienic syntax macros, and zero-linker Linux ELF / Windows PE .exe / WASM / JS builds).\n\
+description: Write, verify, test, and cross-compile programs in the hibana v0.4 programming language (UFCS, refinement types with compile-time interval/LIA proofs, separated `trait` and monomorphized generic `capability` with `with ... in`, `?` / `try` unifying Result/Option and Fail<E> across closures, colorless async, hygienic syntax macros, and zero-linker Linux ELF / Windows PE .exe / WASM / JS builds).\n\
 ---\n\n",
     );
     out.push_str(QUICKSTART);

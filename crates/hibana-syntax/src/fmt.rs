@@ -7,7 +7,9 @@ use hibana_span::{Error, R, SourceId};
 
 const OPEN: &[&str] = &["(", "[", "{"];
 const CLOSE: &[&str] = &[")", "]", "}"];
-const BIN: &[&str] = &["=", "==", "!=", "<=", ">=", "&&", "||", "=>", "->"];
+const BIN: &[&str] = &[
+    "=", "+=", "-=", "*=", "/=", "%=", "==", "!=", "<=", ">=", "&&", "||", "=>", "->",
+];
 const STARTS: &[&str] = &[
     "fn",
     "let",
@@ -209,7 +211,7 @@ pub fn format(src: &str) -> R<String> {
             }
             let blank = nl >= 2 && !is_close && (!after_open || !cs.is_empty());
             let starts = prev.is_some_and(|p| BIN.contains(&tok_str(&toks[p])))
-                || matches!(tok_str(t), "|" | "." | "->");
+                || matches!(tok_str(t), "|" | "." | "?" | "->");
             if blank || STARTS.contains(&tok_str(t)) {
                 in_syntax = tok_str(t) == "syntax";
             }
@@ -353,5 +355,13 @@ mod tests {
         let src = "use std\n-> { map }\n        -> { Option, Result }\nfn main() {}\n";
         let want = "use std\n    -> { map }\n    -> { Option, Result }\nfn main() {}\n";
         assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn question_continuation_and_compound_assign_format() {
+        let src = "fn f(r: Result<int, String>) -> Result<int, String> {\nlet mut x=1\nx+=2\nlet v = r\n? { e -> 'err: ' + e }\nOk(v + x)\n}\n";
+        let want = "fn f(r: Result<int, String>) -> Result<int, String> {\n    let mut x = 1\n    x += 2\n    let v = r\n        ? { e -> 'err: ' + e }\n    Ok(v + x)\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
     }
 }

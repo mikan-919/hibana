@@ -1,6 +1,6 @@
 # AGENTS.md
 
-hibana（v0.3）は外部サードパーティ依存ゼロの純 Rust（Rust 2024）で実装した静的型付け言語です。純 Rust 区間/LIA 証明器による細分化型と物理表現アンボクシング、UFCS、`trait` と分離された `capability`（`with ... in` 代数的効果と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロを持ち、単一の `Typed Core IR` からインタプリタ・JavaScript・WebAssembly・x86-64 ネイティブ（Linux ELF64 / Windows PE32+ `.exe`）の 4 系統へ出力します。
+hibana（v0.4）は外部サードパーティ依存ゼロの純 Rust（Rust 2024）で実装した静的型付け言語です。純 Rust 区間/LIA 証明器による細分化型と物理表現アンボクシング、UFCS、`trait` と分離された単相化ジェネリック `capability`（`with ... in` 代数的効果と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロを持ち、単一の `Typed Core IR` からインタプリタ・JavaScript・WebAssembly・x86-64 ネイティブ（Linux ELF64 / Windows PE32+ `.exe`）の 4 系統へ出力します。
 
 言語仕様は `docs/spec.md`、パイプラインと `Typed Core IR` の設計不変条件は `docs/architecture.md` にあります。
 

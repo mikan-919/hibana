@@ -1,6 +1,6 @@
-# hibana v0.2 アーキテクチャ設計（Phase 1–5 完結）
+# hibana v0.4 アーキテクチャ設計
 
-本書は `hibana v0.2` の一方通行コンパイルパイプライン、フロントエンド衛生マクロ展開、純 Rust 無限精度整数・有理数制約ソルバ＆128-bit Early Cutoff 証明キャッシュ（外部 C/C++・サードパーティクレート依存ゼロ）、`Typed Core IR` 上の 1-Walk Quick 最適化パスと IR 自己検算器、物理表現（`PhysicalRep`）アンボクシング、4 バックエンド（`hibana-eval` / `hibana-js` 色なし非同期 / `hibana-wasm` 純 Rust WASM＆JS・TS 境界 / `hibana-native` Linear Scan＋Rideau & Leroy 自己検算器＋外部リンカ不要の Linux 静的 ELF64 & Windows PE32+ `.exe` 直接クロス出力）、および `hibana build` / `std::build` の設計と不変条件を定める。
+本書は `hibana v0.4` の一方通行コンパイルパイプライン、フロントエンド衛生マクロ展開、純 Rust 無限精度整数・有理数制約ソルバ＆128-bit Early Cutoff 証明キャッシュ（外部 C/C++・サードパーティクレート依存ゼロ）、単相化 `EffectOpId` 効果ディスパッチ、Tail-Claim 永続 `Vec` 償却 $O(1)$ 追記、`Typed Core IR` 上の 1-Walk Quick 最適化パスと IR 自己検算器、物理表現（`PhysicalRep`）アンボクシング、4 バックエンド（`hibana-eval` / `hibana-js` 色なし非同期 / `hibana-wasm` 純 Rust WASM＆JS・TS 境界 / `hibana-native` Linear Scan＋Rideau & Leroy 自己検算器＋外部リンカ不要の Linux 静的 ELF64 & Windows PE32+ `.exe` 直接クロス出力）、および `hibana build` / `std::build` の設計と不変条件を定める。
 
 ## 1. 完全一方通行パイプラインと物理分離
 
@@ -97,10 +97,10 @@ Phase 4 において外部 C++ 依存であった `libz3` を完全撤去し、�
 ### 3.2 ブロック・文・式ノード
 
 - **定数・変数・演算**: `Lit`, `Local`, `IntCast`, `IntNeg`, `FloatNeg`, `Not`, `IntBin`, `FloatBin`, `IntPow`, `FloatPow`, `IntCmp`, `FloatCmp`, `BoolEq`, `StrCmp`, `DeepEq`, `And`, `Or`
-- **文字列・数学・参照・データ構造**: `StrConcat`, `ToString`, `StrSplit`, `StrSlice`, `StrStartsWith`, `StrChars`, `StrCode`, `StrParseInt`, `FloatSqrt`, `FloatFloor`, `RefNew`, `RefGet`, `RefSet`, `VecLit`, `VecLen`, `StrLen`, `VecGet`, `VecPush`, `VecSet`, `StructLit`, `FieldGet`, `EnumLit`, `SwitchTag`
-- **制御・関数・効果・色なし非同期・FFI**:
+- **文字列・数学・参照・データ構造**: `StrConcat`, `ToString`, `StrSplit`, `StrSlice`, `StrStartsWith`, `StrEndsWith`, `StrContains`, `StrIndexOf`, `StrChars`, `StrCode`, `StrCharFromCode`, `StrParseInt`, `StrParseFloat`, `StrToUtf8Bytes`, `StrFromUtf8Bytes`, `IntToFloat`, `FloatAbs`, `FloatSqrt`, `FloatFloor`, `FloatCeil`, `FloatRound`, `RefNew`, `RefGet`, `RefSet`, `VecLit`, `VecLen`, `StrLen`, `VecGet`, `VecPush`（4 バックエンドすべてで `[claimed_len]` Tail-Claim により永続値意味論を維持した償却 $O(1)$ 追記）, `VecSet`, `StructLit`, `FieldGet`, `EnumLit`, `SwitchTag`
+- **制御・関数・単相化効果ディスパッチ・色なし非同期・FFI**:
   - `If`, `Block`, `CallDirect`, `Closure`, `CallIndirect`
-  - `Perform { op, args }`, `Handle { handler_id, arms, body }`, `Exit { handler_id, value }`, `Panic(msg)`
+  - `Perform { op, args }`, `Handle { handler_id, arms, body }`, `Exit { handler_id, value }`, `Panic(msg)`（`EffectOpId` は細分化述語を剥がした正規化構造型引数を含めて単相化され、`Fail<int>::fail` と `Fail<String>::fail` 等の異種ハンドラ混線を構造的に排除する）
   - `CallExtern { extern_id, args }`: 外部ホスト関数（同期または Promise 非同期）の呼び出し。細分化された戻り値型を持つ `extern` 宣言は、`hibana-check` が境界での細分化述語チェックと狭小 `PhysicalRep` キャストへ自動展開する。
   - `AsyncSleep(ms)`: ミリ秒待機（JS: `await $sleepMs(ms)`、Eval: 非負検証の決定的即時完了）
   - `AsyncYield`: イベントループへの協調的譲歩（JS: `await Promise.resolve()`）
