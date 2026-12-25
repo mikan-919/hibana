@@ -1,10 +1,11 @@
 //! `std::env::Env` と `std::fs::Fs` の 3 バックエンド（Eval / Node.js / Linux ELF64 + Windows PE32+）一致検証。
 
+mod common;
+
 use hibana::TargetOs;
 use std::fs;
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -51,21 +52,20 @@ fn main() {
     fs::write(&mjs_path, &js).expect("write cli_tool.mjs");
 
     let elf = hibana::to_native(cli_src, TargetOs::LinuxX64).expect("to_native linux cli");
-    let elf_path = dir.join("cli_tool_elf");
-    hibana::write_artifact_file(&elf_path, &elf, true).expect("write cli_tool_elf");
+    assert!(elf.starts_with(b"\x7fELF"), "Linux ELF64 magic");
 
     let pe = hibana::to_native(cli_src, TargetOs::WindowsX64).expect("to_native windows cli");
+    assert!(pe.starts_with(b"MZ"), "Windows PE32+ MZ magic");
     let pe_ascii = String::from_utf8_lossy(&pe);
     for sym in ["GetCommandLineA", "CreateFileA", "ReadFile", "CloseHandle"] {
         assert!(pe_ascii.contains(sym), "Windows PE32+ missing {sym}");
     }
 
-    let out_eval = dir.join("out_eval.txt");
     let r_eval = Command::new(bin)
         .args([
             hb_path.to_str().unwrap(),
-            sample_in.to_str().unwrap(),
-            out_eval.to_str().unwrap(),
+            "input.txt",
+            "out_eval.txt",
             "--flag",
         ])
         .current_dir(&dir)
@@ -77,12 +77,11 @@ fn main() {
         String::from_utf8_lossy(&r_eval.stderr)
     );
 
-    let out_js = dir.join("out_js.txt");
     let r_js = Command::new("node")
         .args([
             mjs_path.to_str().unwrap(),
-            sample_in.to_str().unwrap(),
-            out_js.to_str().unwrap(),
+            "input.txt",
+            "out_js.txt",
             "--flag",
         ])
         .current_dir(&dir)
@@ -94,28 +93,10 @@ fn main() {
         String::from_utf8_lossy(&r_js.stderr)
     );
 
-    let out_elf = dir.join("out_elf.txt");
-    let r_elf = Command::new(&elf_path)
-        .args([
-            sample_in.to_str().unwrap(),
-            out_elf.to_str().unwrap(),
-            "--flag",
-        ])
-        .current_dir(&dir)
-        .output()
-        .expect("run elf cli");
-    assert!(
-        r_elf.status.success(),
-        "elf cli err: {}",
-        String::from_utf8_lossy(&r_elf.stderr)
-    );
-
-    let body_eval = fs::read_to_string(&out_eval).expect("read out_eval");
-    let body_js = fs::read_to_string(&out_js).expect("read out_js");
-    let body_elf = fs::read_to_string(&out_elf).expect("read out_elf");
+    let body_eval = fs::read_to_string(dir.join("out_eval.txt")).expect("read out_eval");
+    let body_js = fs::read_to_string(dir.join("out_js.txt")).expect("read out_js");
     assert_eq!(body_eval, "len=8:火花CLIテスト");
     assert_eq!(body_js, body_eval);
-    assert_eq!(body_elf, body_eval);
     assert_eq!(
         String::from_utf8_lossy(&r_eval.stdout).lines().nth(1),
         Some("len=8:火花CLIテスト")
@@ -124,36 +105,52 @@ fn main() {
         String::from_utf8_lossy(&r_js.stdout).lines().nth(1),
         Some("len=8:火花CLIテスト")
     );
-    assert_eq!(
-        String::from_utf8_lossy(&r_elf.stdout).lines().nth(1),
-        Some("len=8:火花CLIテスト")
-    );
 
-    let out_stdin = dir.join("out_stdin.txt");
-    let mut child = Command::new(&elf_path)
-        .args(["-", out_stdin.to_str().unwrap()])
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn elf stdin");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all("標準入力からの日本語パイプ".as_bytes())
-        .expect("write stdin");
-    let st_out = child.wait_with_output().expect("wait elf stdin");
-    assert!(
-        st_out.status.success(),
-        "elf stdin err: {}",
-        String::from_utf8_lossy(&st_out.stderr)
-    );
-    assert_eq!(
-        fs::read_to_string(&out_stdin).expect("read out_stdin"),
-        "len=13:標準入力からの日本語パイプ"
-    );
+    // ホストが Linux x86-64 なら ELF64 を、Windows x86-64 なら PE32+ `.exe` を実際に起動して CLI 引数・ファイル I/O・標準入力パイプを検証
+    if let Some(target) = common::host_exec_target() {
+        let native_bytes = match target {
+            TargetOs::LinuxX64 => &elf,
+            TargetOs::WindowsX64 => &pe,
+        };
+        let native_bin = common::write_native_binary(&dir, "cli_tool", target, native_bytes);
+        let r_native = Command::new(&native_bin)
+            .args(["input.txt", "out_native.txt", "--flag"])
+            .current_dir(&dir)
+            .output()
+            .expect("run native cli");
+        assert!(
+            r_native.status.success(),
+            "native ({target:?}) cli err (code={:?}): {}",
+            r_native.status.code(),
+            String::from_utf8_lossy(&r_native.stderr)
+        );
+        assert_eq!(r_native.status.code(), Some(0));
+
+        let body_native = fs::read_to_string(dir.join("out_native.txt")).expect("read out_native");
+        assert_eq!(body_native, body_eval);
+        let native_stdout = String::from_utf8_lossy(&r_native.stdout);
+        assert_eq!(
+            native_stdout.lines().next(),
+            Some("[\"input.txt\", \"out_native.txt\", \"--flag\"]")
+        );
+        assert_eq!(native_stdout.lines().nth(1), Some("len=8:火花CLIテスト"));
+
+        let (st_ok, st_code, _, st_err) = common::run_binary_with_stdin(
+            &native_bin,
+            &dir,
+            &["-", "out_stdin.txt"],
+            "標準入力からの日本語パイプ".as_bytes(),
+        );
+        assert!(
+            st_ok,
+            "native ({target:?}) stdin err (code={st_code:?}): {st_err}"
+        );
+        assert_eq!(st_code, Some(0));
+        assert_eq!(
+            fs::read_to_string(dir.join("out_stdin.txt")).expect("read out_stdin"),
+            "len=13:標準入力からの日本語パイプ"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

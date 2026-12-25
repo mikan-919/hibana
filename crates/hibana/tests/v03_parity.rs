@@ -7,7 +7,9 @@
 //! 6. クロージャ内からの外側 `let mut` 再代入禁止と `Ref::new` / `.get()` / `.set()` / `.update()`
 //! 7. `Fs::read_text` / `Fs::write_text` / `Fs::write_bytes` の `Result<..., String>` 化（成功/失敗の 3 バックエンド一致）
 
-use hibana::{TargetOs, emit_wasm_main_runner_mjs};
+mod common;
+
+use hibana::emit_wasm_main_runner_mjs;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,20 +50,6 @@ fn run_wasm_main(dir: &Path, wasm_bytes: &[u8]) -> (bool, String, String) {
     run_node_script(dir, "run_wasm.mjs", &runner)
 }
 
-fn run_linux_elf(dir: &Path, elf_bytes: &[u8]) -> (bool, String, String) {
-    let bin_path = dir.join("app_elf");
-    hibana::write_artifact_file(&bin_path, elf_bytes, true).expect("write executable elf");
-    let out = Command::new(&bin_path)
-        .current_dir(dir)
-        .output()
-        .expect("execute linux-x64 ELF64 binary");
-    (
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
 fn assert_four_backends_ok(tag: &str, src: &str, expected: &str) {
     let ev = hibana::eval(src).unwrap_or_else(|e| panic!("[{tag}] eval failed: {e}"));
     assert_eq!(ev.stdout, expected, "[{tag}] eval stdout mismatch");
@@ -77,12 +65,16 @@ fn assert_four_backends_ok(tag: &str, src: &str, expected: &str) {
     assert!(wasm_ok, "[{tag}] WASM execution failed: {wasm_err}");
     assert_eq!(wasm_out, expected, "[{tag}] WASM stdout mismatch");
 
-    let elf = hibana::to_native(src, TargetOs::LinuxX64)
-        .unwrap_or_else(|e| panic!("[{tag}] to_native failed: {e}"));
-    let (elf_ok, elf_out, elf_err) = run_linux_elf(&dir, &elf);
+    let native_run = common::compile_both_and_run_host_native(&dir, "app", src, None, &[]);
     let _ = fs::remove_dir_all(&dir);
-    assert!(elf_ok, "[{tag}] Native ELF64 execution failed: {elf_err}");
-    assert_eq!(elf_out, expected, "[{tag}] Native ELF64 stdout mismatch");
+    if let Some((nat_ok, nat_code, nat_out, nat_err)) = native_run {
+        assert!(
+            nat_ok,
+            "[{tag}] Native execution failed (code={nat_code:?}): {nat_err}"
+        );
+        assert_eq!(nat_code, Some(0));
+        assert_eq!(nat_out, expected, "[{tag}] Native stdout mismatch");
+    }
 }
 
 #[test]
@@ -249,12 +241,14 @@ fn main() {
         "wasm_err: {wasm_err}"
     );
 
-    let elf = hibana::to_native(src, TargetOs::LinuxX64).expect("to_native root ?");
-    let (elf_ok, elf_out, elf_err) = run_linux_elf(&dir, &elf);
+    let native_run = common::compile_both_and_run_host_native(&dir, "root_fail", src, None, &[]);
     let _ = fs::remove_dir_all(&dir);
-    assert!(!elf_ok);
-    assert_eq!(elf_out, "before\n");
-    assert!(elf_err.contains("整数として読めない"), "elf_err: {elf_err}");
+    if let Some((nat_ok, nat_code, nat_out, nat_err)) = native_run {
+        assert!(!nat_ok);
+        assert_eq!(nat_code, Some(1));
+        assert_eq!(nat_out, "before\n");
+        assert!(nat_err.contains("整数として読めない"), "nat_err: {nat_err}");
+    }
 }
 
 #[test]
@@ -299,11 +293,16 @@ fn main() {
     assert!(js_ok, "js stderr: {js_err}");
     assert_eq!(js_out, "caught-missing-file\nv0.3-io\n");
 
-    let elf = hibana::to_native(src, TargetOs::LinuxX64).expect("to_native fs_res");
-    let (elf_ok, elf_out, elf_err) = run_linux_elf(&dir, &elf);
+    let _ = fs::remove_file(dir.join("hello.txt"));
+    let native_run = common::compile_both_and_run_host_native(&dir, "fs_res", src, None, &[]);
+    let native_hello = fs::read_to_string(dir.join("hello.txt")).ok();
     let _ = fs::remove_dir_all(&dir);
-    assert!(elf_ok, "elf stderr: {elf_err}");
-    assert_eq!(elf_out, "caught-missing-file\nv0.3-io\n");
+    if let Some((nat_ok, nat_code, nat_out, nat_err)) = native_run {
+        assert!(nat_ok, "native stderr (code={nat_code:?}): {nat_err}");
+        assert_eq!(nat_code, Some(0));
+        assert_eq!(nat_out, "caught-missing-file\nv0.3-io\n");
+        assert_eq!(native_hello.as_deref(), Some("v0.3-io"));
+    }
 }
 
 #[test]

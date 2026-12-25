@@ -171,7 +171,7 @@ pub fn verify_allocation(
 
             // (c) 命令固有のハードウェア破壊（Call / IntDivRem / 可変シフト）に対する生存保護検証
             let def_v = inst.def();
-            for vi in 0..n {
+            for (vi, &loc) in alloc.locs.iter().enumerate().take(n) {
                 let v = VReg(vi as u32);
                 if Some(v) == def_v {
                     continue;
@@ -183,31 +183,29 @@ pub fn verify_allocation(
                 }
                 // v は命令 k の実行前後を跨いで生存している
                 match inst {
-                    LirInst::CallSym { .. } | LirInst::CallIndirect { .. } => {
-                        match alloc.locs[vi] {
-                            VRegLoc::Gpr(g) if !target.is_callee_saved_gpr(g) => {
-                                return Err(err(
-                                    func,
-                                    format!(
-                                        "命令 #{}: 呼び出しを跨いで生存する VReg({}) が volatile GPR {:?} に割り当てられた",
-                                        k, vi, g
-                                    ),
-                                ));
-                            }
-                            VRegLoc::Xmm(x) if !target.is_callee_saved_xmm(x) => {
-                                return Err(err(
-                                    func,
-                                    format!(
-                                        "命令 #{}: 呼び出しを跨いで生存する VReg({}) が volatile XMM {:?} に割り当てられた",
-                                        k, vi, x
-                                    ),
-                                ));
-                            }
-                            _ => {}
+                    LirInst::CallSym { .. } | LirInst::CallIndirect { .. } => match loc {
+                        VRegLoc::Gpr(g) if !target.is_callee_saved_gpr(g) => {
+                            return Err(err(
+                                func,
+                                format!(
+                                    "命令 #{}: 呼び出しを跨いで生存する VReg({}) が volatile GPR {:?} に割り当てられた",
+                                    k, vi, g
+                                ),
+                            ));
                         }
-                    }
+                        VRegLoc::Xmm(x) if !target.is_callee_saved_xmm(x) => {
+                            return Err(err(
+                                func,
+                                format!(
+                                    "命令 #{}: 呼び出しを跨いで生存する VReg({}) が volatile XMM {:?} に割り当てられた",
+                                    k, vi, x
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    },
                     LirInst::IntDivRem { .. }
-                        if matches!(alloc.locs[vi], VRegLoc::Gpr(Gpr::Rax | Gpr::Rdx)) =>
+                        if matches!(loc, VRegLoc::Gpr(Gpr::Rax | Gpr::Rdx)) =>
                     {
                         return Err(err(
                             func,
@@ -220,7 +218,7 @@ pub fn verify_allocation(
                     LirInst::IntAlu {
                         op: LirAluOp::Shl | LirAluOp::ShrU | LirAluOp::Sar,
                         ..
-                    } if alloc.locs[vi] == VRegLoc::Gpr(Gpr::Rcx) => {
+                    } if loc == VRegLoc::Gpr(Gpr::Rcx) => {
                         return Err(err(
                             func,
                             format!(

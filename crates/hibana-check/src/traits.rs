@@ -507,10 +507,8 @@ impl<'a> GlobalCtx<'a> {
 
 /// トレイトの重複 `impl` 宣言検査（v0.1 spec §3.7）。
 pub fn check_overlapping_impls(hir: &HirProgram) -> R<()> {
-    for i in 0..hir.impls.len() {
-        for j in (i + 1)..hir.impls.len() {
-            let a = &hir.impls[i];
-            let b = &hir.impls[j];
+    for (i, a) in hir.impls.iter().enumerate() {
+        for b in &hir.impls[(i + 1)..] {
             if a.trait_id != b.trait_id || a.trait_args.len() != b.trait_args.len() {
                 continue;
             }

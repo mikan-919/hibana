@@ -361,8 +361,8 @@ fn is_int_branch_unsat(raw_cmps: &[(CmpOp, SymTerm, SymTerm)]) -> bool {
         }
     }
 
-    for id in 0..arena.atoms.len() {
-        if matches!(arena.atoms[id], SymTerm::Len(_)) {
+    for (id, atom) in arena.atoms.iter().enumerate() {
+        if matches!(atom, SymTerm::Len(_)) {
             ineqs.push(IntLe {
                 const_term: 0,
                 terms: vec![(id, -1)],
