@@ -17,7 +17,7 @@ Usage:
 
 Options:
   --dir <DIR>         Install directory (default: ~/.local/bin, env: HIBANA_INSTALL_DIR)
-  --version <TAG>     Release tag to install, e.g. v0.4.0 (default: latest, env: HIBANA_VERSION)
+  --version <TAG>     Release tag to install, e.g. v0.4.1 (default: latest, env: HIBANA_VERSION)
   --from-source       Skip GitHub Releases and build from source
   -h, --help          Show this help
 EOF

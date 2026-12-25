@@ -8,7 +8,10 @@ use crate::try_fail::{
     auto_caught_fail_error_ty, wrap_auto_fail_handler, wrap_root_fail_panic_handler,
 };
 use crate::ty::{CanonTy, EffectInst, SubstEnv, Ty, collect_type_facts};
-use hibana_core::{CmpOp, Expr, FnId, Function, HandlerId, LocalId, Param, PhysicalRep, Program};
+use hibana_core::{
+    Block, CmpOp, EnumId, Expr, ExprKind, FnId, Function, HandlerId, LocalId, Param, PhysicalRep,
+    Program, StructId, TagArm,
+};
 use hibana_hir::{
     BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT,
     ENTRY_MODULE, HirEffectItem, HirFnId, HirLocalId, HirProgram, HirType, HirWithReq, TraitId,
@@ -715,5 +718,178 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             _ => {}
         }
+    }
+}
+
+impl<'a> GlobalCtx<'a> {
+    /// 再帰構造体の物理表現変換関数を合成・メモ化して呼び出す（`List<Byte>` → `List<int>` 等の無限展開防止）。
+    pub(crate) fn coerce_struct_via_helper(
+        &mut self,
+        expr: Expr,
+        fsid: StructId,
+        tsid: StructId,
+        span: Span,
+    ) -> Expr {
+        let from_rep = PhysicalRep::Struct(fsid);
+        let to_rep = PhysicalRep::Struct(tsid);
+        if let Some(&fid) = self.coerce_helpers.get(&(from_rep.clone(), to_rep.clone())) {
+            return Expr::new(
+                ExprKind::CallDirect {
+                    callee: fid,
+                    args: vec![expr],
+                },
+                to_rep,
+                span,
+            );
+        }
+        let Some(fdef) = self.core_structs.iter().find(|s| s.id == fsid).cloned() else {
+            return expr;
+        };
+        let Some(tdef) = self.core_structs.iter().find(|s| s.id == tsid).cloned() else {
+            return expr;
+        };
+        let fid = self.fresh_fn_id();
+        self.coerce_helpers
+            .insert((from_rep.clone(), to_rep.clone()), fid);
+        let arg = self.fresh_core_local();
+        let mut fields = Vec::with_capacity(tdef.fields.len());
+        for (i, ((_, frep), (_, trep))) in fdef.fields.iter().zip(&tdef.fields).enumerate() {
+            let fg = Expr::new(
+                ExprKind::FieldGet {
+                    base: Box::new(Expr::new(ExprKind::Local(arg), from_rep.clone(), span)),
+                    struct_id: fsid,
+                    field_index: i,
+                },
+                frep.clone(),
+                span,
+            );
+            fields.push(self.coerce_expr_rep(fg, trep, span));
+        }
+        self.core_functions.push(Function {
+            id: fid,
+            name: format!("$coerce_struct_{}_{}", fsid.0, tsid.0),
+            params: vec![Param {
+                id: arg,
+                name: "$s".into(),
+                rep: from_rep,
+            }],
+            ret: to_rep.clone(),
+            takes_ctx: false,
+            body: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(Expr::new(
+                    ExprKind::StructLit {
+                        struct_id: tsid,
+                        fields,
+                    },
+                    to_rep.clone(),
+                    span,
+                ))),
+                rep: to_rep.clone(),
+            },
+            span,
+        });
+        Expr::new(
+            ExprKind::CallDirect {
+                callee: fid,
+                args: vec![expr],
+            },
+            to_rep,
+            span,
+        )
+    }
+
+    /// 再帰列挙型の物理表現変換関数を合成・メモ化して呼び出す。
+    pub(crate) fn coerce_enum_via_helper(
+        &mut self,
+        expr: Expr,
+        feid: EnumId,
+        teid: EnumId,
+        span: Span,
+    ) -> Expr {
+        let from_rep = PhysicalRep::Enum(feid);
+        let to_rep = PhysicalRep::Enum(teid);
+        if let Some(&fid) = self.coerce_helpers.get(&(from_rep.clone(), to_rep.clone())) {
+            return Expr::new(
+                ExprKind::CallDirect {
+                    callee: fid,
+                    args: vec![expr],
+                },
+                to_rep,
+                span,
+            );
+        }
+        let Some(fdef) = self.core_enums.iter().find(|e| e.id == feid).cloned() else {
+            return expr;
+        };
+        let Some(tdef) = self.core_enums.iter().find(|e| e.id == teid).cloned() else {
+            return expr;
+        };
+        let fid = self.fresh_fn_id();
+        self.coerce_helpers
+            .insert((from_rep.clone(), to_rep.clone()), fid);
+        let arg = self.fresh_core_local();
+        let mut arms = Vec::with_capacity(fdef.variants.len());
+        for (vidx, (fv, tv)) in fdef.variants.iter().zip(&tdef.variants).enumerate() {
+            let mut bindings = Vec::with_capacity(fv.fields.len());
+            let mut rebuilt = Vec::with_capacity(tv.fields.len());
+            for (frep, trep) in fv.fields.iter().zip(&tv.fields) {
+                let bid = self.fresh_core_local();
+                bindings.push((Some(bid), frep.clone()));
+                let loc = Expr::new(ExprKind::Local(bid), frep.clone(), span);
+                rebuilt.push(self.coerce_expr_rep(loc, trep, span));
+            }
+            arms.push(TagArm {
+                variant_index: vidx,
+                bindings,
+                body: Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(Expr::new(
+                        ExprKind::EnumLit {
+                            enum_id: teid,
+                            variant_index: vidx,
+                            fields: rebuilt,
+                        },
+                        to_rep.clone(),
+                        span,
+                    ))),
+                    rep: to_rep.clone(),
+                },
+            });
+        }
+        self.core_functions.push(Function {
+            id: fid,
+            name: format!("$coerce_enum_{}_{}", feid.0, teid.0),
+            params: vec![Param {
+                id: arg,
+                name: "$e".into(),
+                rep: from_rep.clone(),
+            }],
+            ret: to_rep.clone(),
+            takes_ctx: false,
+            body: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(Expr::new(
+                    ExprKind::SwitchTag {
+                        scrutinee: Box::new(Expr::new(ExprKind::Local(arg), from_rep, span)),
+                        enum_id: feid,
+                        arms,
+                        default: None,
+                    },
+                    to_rep.clone(),
+                    span,
+                ))),
+                rep: to_rep.clone(),
+            },
+            span,
+        });
+        Expr::new(
+            ExprKind::CallDirect {
+                callee: fid,
+                args: vec![expr],
+            },
+            to_rep,
+            span,
+        )
     }
 }

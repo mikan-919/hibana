@@ -1,7 +1,7 @@
 //! WASM `main` バイナリ出力およびライブラリ公開境界（細分化入力拒否・ABI JSON・JS グルー・`.d.mts`）検査。
 
 use hibana_check::CheckOptions;
-use hibana_core::{IntRep, PhysicalRep, Program};
+use hibana_core::{IntRep, PhysicalRep, Program, StructId};
 use hibana_hir::{
     BuiltinCall, ENTRY_MODULE, HirEnumId, HirExprKind, HirProgram, HirStructId, HirType,
     HirTypeKind, TypeAliasId,
@@ -278,6 +278,27 @@ fn rep_to_boundary_type(
     span: Span,
     sources: &[SourceFile],
 ) -> R<WasmBoundaryType> {
+    let mut visiting = HashSet::new();
+    rep_to_boundary_type_inner(
+        program,
+        rep,
+        allow_result,
+        fn_name,
+        span,
+        sources,
+        &mut visiting,
+    )
+}
+
+fn rep_to_boundary_type_inner(
+    program: &Program,
+    rep: &PhysicalRep,
+    allow_result: bool,
+    fn_name: &str,
+    span: Span,
+    sources: &[SourceFile],
+    visiting: &mut HashSet<StructId>,
+) -> R<WasmBoundaryType> {
     match rep {
         PhysicalRep::Unit => Ok(WasmBoundaryType::Unit),
         PhysicalRep::Bool => Ok(WasmBoundaryType::Bool),
@@ -286,10 +307,17 @@ fn rep_to_boundary_type(
         PhysicalRep::Int(IntRep::Int53 | IntRep::Int64) => Ok(WasmBoundaryType::Int),
         PhysicalRep::Float64 => Ok(WasmBoundaryType::Float),
         PhysicalRep::Str => Ok(WasmBoundaryType::Str),
-        PhysicalRep::Vec(inner) => Ok(WasmBoundaryType::Vec(Box::new(rep_to_boundary_type(
-            program, inner, false, fn_name, span, sources,
+        PhysicalRep::Vec(inner) => Ok(WasmBoundaryType::Vec(Box::new(rep_to_boundary_type_inner(
+            program, inner, false, fn_name, span, sources, visiting,
         )?))),
         PhysicalRep::Struct(sid) => {
+            if !visiting.insert(*sid) {
+                return Err(Error::new(format!(
+                    "関数 {fn_name} の WASM 境界型に再帰構造体は使えません"
+                ))
+                .at(span)
+                .with_sources(sources));
+            }
             let sdef = program.struct_def(*sid).ok_or_else(|| {
                 Error::new(format!("未定義の構造体 ID: {}", sid.0))
                     .at(span)
@@ -299,9 +327,12 @@ fn rep_to_boundary_type(
             for (fname, frep) in &sdef.fields {
                 fields.push((
                     fname.clone(),
-                    rep_to_boundary_type(program, frep, false, fn_name, span, sources)?,
+                    rep_to_boundary_type_inner(
+                        program, frep, false, fn_name, span, sources, visiting,
+                    )?,
                 ));
             }
+            visiting.remove(sid);
             Ok(WasmBoundaryType::Struct {
                 ctor_id: sid.0,
                 fields,
@@ -315,21 +346,23 @@ fn rep_to_boundary_type(
                 && edef.variants[0].fields.len() == 1
                 && edef.variants[1].fields.len() == 1
             {
-                let ok_ty = rep_to_boundary_type(
+                let ok_ty = rep_to_boundary_type_inner(
                     program,
                     &edef.variants[0].fields[0],
                     false,
                     fn_name,
                     span,
                     sources,
+                    visiting,
                 )?;
-                let err_ty = rep_to_boundary_type(
+                let err_ty = rep_to_boundary_type_inner(
                     program,
                     &edef.variants[1].fields[0],
                     false,
                     fn_name,
                     span,
                     sources,
+                    visiting,
                 )?;
                 return Ok(WasmBoundaryType::Result {
                     ok_ctor_id: 0,

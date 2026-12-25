@@ -246,28 +246,32 @@ impl StaticDataPool {
                 let Some(sdef) = program.struct_def(*sid) else {
                     return self.push_words(rep, &[DESC_UNIT]);
                 };
+                // 自己再帰・相互再帰構造体で無限再帰しないよう、先に領域予約と `descs` 登録を行う。
+                let mut init = vec![0u32; 4 + sdef.fields.len() * 2];
+                init[0] = DESC_STRUCT;
+                init[1] = u32::from(sdef.is_tuple);
+                init[3] = sdef.fields.len() as u32;
+                let (ptr, base_idx) = self.reserve_words(rep, &init);
                 let name_ptr = self.intern_str(&sdef.name);
-                let mut fwords = Vec::with_capacity(sdef.fields.len() * 2);
-                for (fname, frep) in &sdef.fields {
+                self.patch_word(base_idx + 8, name_ptr);
+                for (i, (fname, frep)) in sdef.fields.iter().enumerate() {
                     let fn_ptr = self.intern_str(fname);
                     let fd_ptr = self.intern_desc(program, frep);
-                    fwords.push(fn_ptr);
-                    fwords.push(fd_ptr);
+                    self.patch_word(base_idx + 16 + i * 8, fn_ptr);
+                    self.patch_word(base_idx + 20 + i * 8, fd_ptr);
                 }
-                let mut words = Vec::with_capacity(4 + fwords.len());
-                words.push(DESC_STRUCT);
-                words.push(u32::from(sdef.is_tuple));
-                words.push(name_ptr);
-                words.push(sdef.fields.len() as u32);
-                words.extend_from_slice(&fwords);
-                self.push_words(rep, &words)
+                ptr
             }
             PhysicalRep::Enum(eid) => {
                 let Some(edef) = program.enum_def(*eid) else {
                     return self.push_words(rep, &[DESC_UNIT]);
                 };
-                let mut v_ptrs = Vec::with_capacity(edef.variants.len());
-                for vdef in &edef.variants {
+                // 自己再帰・相互再帰列挙型（例: `VNode -> Vec<VNode> -> VNode`）を解決できるよう先行予約する。
+                let mut init = vec![0u32; 2 + edef.variants.len()];
+                init[0] = DESC_ENUM;
+                init[1] = edef.variants.len() as u32;
+                let (ptr, base_idx) = self.reserve_words(rep, &init);
+                for (v_idx, vdef) in edef.variants.iter().enumerate() {
                     let vn_ptr = self.intern_str(&vdef.name);
                     let mut fdescs = Vec::with_capacity(vdef.fields.len());
                     for frep in &vdef.fields {
@@ -281,25 +285,30 @@ impl StaticDataPool {
                     for fd in fdescs {
                         self.buf.extend_from_slice(&fd.to_le_bytes());
                     }
-                    v_ptrs.push(vinfo_ptr);
+                    self.patch_word(base_idx + 8 + v_idx * 4, vinfo_ptr);
                 }
-                let mut words = Vec::with_capacity(2 + v_ptrs.len());
-                words.push(DESC_ENUM);
-                words.push(v_ptrs.len() as u32);
-                words.extend_from_slice(&v_ptrs);
-                self.push_words(rep, &words)
+                ptr
             }
         }
     }
 
-    fn push_words(&mut self, key: &PhysicalRep, words: &[u32]) -> u32 {
+    fn reserve_words(&mut self, key: &PhysicalRep, words: &[u32]) -> (u32, usize) {
         self.align8();
-        let ptr = 8 + self.buf.len() as u32;
+        let base_idx = self.buf.len();
+        let ptr = 8 + base_idx as u32;
         for w in words {
             self.buf.extend_from_slice(&w.to_le_bytes());
         }
         self.descs.insert(key.clone(), ptr);
-        ptr
+        (ptr, base_idx)
+    }
+
+    fn patch_word(&mut self, byte_offset: usize, val: u32) {
+        self.buf[byte_offset..byte_offset + 4].copy_from_slice(&val.to_le_bytes());
+    }
+
+    fn push_words(&mut self, key: &PhysicalRep, words: &[u32]) -> u32 {
+        self.reserve_words(key, words).0
     }
 
     /// 静的データを確定し、`(オフセット 8 からのバイト列, ヒープ開始オフセット)` を返す。

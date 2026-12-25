@@ -241,27 +241,34 @@ impl RodataPool {
                 let Some(sdef) = program.struct_def(*sid) else {
                     return self.push_words(rep, &[DESC_UNIT]);
                 };
+                // 自己再帰・相互再帰構造体の前方参照を解決できるよう先に領域予約と `descs` 登録を行う。
+                let mut init = vec![0u32; 4 + sdef.fields.len() * 2];
+                init[0] = DESC_STRUCT;
+                init[2] = u32::from(sdef.is_tuple);
+                init[3] = sdef.fields.len() as u32;
+                let off = self.reserve_words(rep, &init);
+                let base = off as usize;
                 let name_off = self.intern_str(&sdef.name);
-                let is_tuple = u32::from(sdef.is_tuple);
-                let mut words = Vec::with_capacity(4 + sdef.fields.len() * 2);
-                words.push(DESC_STRUCT);
-                words.push(name_off);
-                words.push(is_tuple);
-                words.push(sdef.fields.len() as u32);
-                for (fname, frep) in &sdef.fields {
+                self.patch_word(base + 4, name_off);
+                for (i, (fname, frep)) in sdef.fields.iter().enumerate() {
                     let fn_off = self.intern_str(fname);
                     let fd_off = self.intern_desc(program, frep);
-                    words.push(fn_off);
-                    words.push(fd_off);
+                    self.patch_word(base + 16 + i * 8, fn_off);
+                    self.patch_word(base + 20 + i * 8, fd_off);
                 }
-                self.push_words(rep, &words)
+                off
             }
             PhysicalRep::Enum(eid) => {
                 let Some(edef) = program.enum_def(*eid) else {
                     return self.push_words(rep, &[DESC_UNIT]);
                 };
-                let mut v_offs = Vec::with_capacity(edef.variants.len());
-                for v in &edef.variants {
+                // 自己再帰・相互再帰列挙型（例: `VNode -> Vec<VNode> -> VNode`）を解決できるよう先行予約する。
+                let mut init = vec![0u32; 2 + edef.variants.len()];
+                init[0] = DESC_ENUM;
+                init[1] = edef.variants.len() as u32;
+                let off = self.reserve_words(rep, &init);
+                let base = off as usize;
+                for (v_idx, v) in edef.variants.iter().enumerate() {
                     let vname_off = self.intern_str(&v.name);
                     let mut f_descs = Vec::with_capacity(v.fields.len());
                     for frep in &v.fields {
@@ -275,18 +282,14 @@ impl RodataPool {
                     for fd in f_descs {
                         self.buf.extend_from_slice(&fd.to_le_bytes());
                     }
-                    v_offs.push(vinfo_off);
+                    self.patch_word(base + 8 + v_idx * 4, vinfo_off);
                 }
-                let mut words = Vec::with_capacity(2 + v_offs.len());
-                words.push(DESC_ENUM);
-                words.push(v_offs.len() as u32);
-                words.extend_from_slice(&v_offs);
-                self.push_words(rep, &words)
+                off
             }
         }
     }
 
-    fn push_words(&mut self, key: &PhysicalRep, words: &[u32]) -> u32 {
+    fn reserve_words(&mut self, key: &PhysicalRep, words: &[u32]) -> u32 {
         self.align8();
         let off = self.buf.len() as u32;
         for w in words {
@@ -294,6 +297,14 @@ impl RodataPool {
         }
         self.descs.insert(key.clone(), off);
         off
+    }
+
+    fn patch_word(&mut self, byte_offset: usize, val: u32) {
+        self.buf[byte_offset..byte_offset + 4].copy_from_slice(&val.to_le_bytes());
+    }
+
+    fn push_words(&mut self, key: &PhysicalRep, words: &[u32]) -> u32 {
+        self.reserve_words(key, words)
     }
 
     pub fn into_bytes(mut self) -> Vec<u8> {

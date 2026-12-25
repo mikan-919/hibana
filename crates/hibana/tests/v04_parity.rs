@@ -608,3 +608,282 @@ tok=std::Some(\"spark-040\"),empty=std::Some(\"\"),miss=std::None
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn track6_recursive_and_mutually_recursive_types_four_backend_parity() {
+    // 1. 直接再帰 `enum IntTree`（構築・再帰 `match` 合計・`==`/`!=` 構造等価・`.to_string()`/`put()`）
+    let src_tree = r#"
+use std -> *
+
+enum IntTree {
+    Leaf(v: int),
+    Branch(left: IntTree, right: IntTree),
+}
+
+fn sum_tree(t: IntTree) -> int {
+    match t {
+        Leaf(v) -> v,
+        Branch(l, r) -> sum_tree(l) + sum_tree(r),
+    }
+}
+
+fn main() {
+    let t1 = Branch(Leaf(10), Branch(Leaf(20), Leaf(12)))
+    let t2 = Branch(Leaf(10), Branch(Leaf(20), Leaf(12)))
+    let t3 = Branch(Leaf(10), Branch(Leaf(99), Leaf(12)))
+    put(sum_tree(t1))
+    put(`{t1 == t2},{t1 == t3},{t1 != t3}`)
+    put(t1.to_string())
+    put(t1)
+}
+"#;
+    let want_tree = "\
+42
+true,false,true
+Branch(Leaf(10), Branch(Leaf(20), Leaf(12)))
+Branch(Leaf(10), Branch(Leaf(20), Leaf(12)))
+";
+    assert_four_backends_io("recursive_int_tree", src_tree, want_tree, "");
+
+    // 2a. `Vec` 越しの再帰 `enum VNode`（`hanabi` 実戦ケース: `cs.map(render)` FnRef 渡しと `{ c -> render(c) }` クロージャ渡しの両方！）
+    let src_vnode = r#"
+use std -> *
+
+enum VNode {
+    Elem(tag: String, attrs: Vec<Pair<String, String>>, children: Vec<VNode>),
+    Text(s: String),
+}
+
+fn render_attrs(attrs: Vec<Pair<String, String>>) -> String {
+    let mut out = ''
+    for a in attrs {
+        out = out + ' ' + a.first + '="' + a.second + '"'
+    }
+    out
+}
+
+fn render(node: VNode) -> String {
+    match node {
+        Text(s) -> s,
+        Elem(tag, attrs, cs) -> {
+            let inner = cs.map(render).join_str('')
+            '<' + tag + render_attrs(attrs) + '>' + inner + '</' + tag + '>'
+        },
+    }
+}
+
+fn render_closure(node: VNode) -> String {
+    match node {
+        Text(s) -> s,
+        Elem(tag, attrs, cs) -> {
+            let inner = cs.map({ c -> render_closure(c) }).join_str('')
+            '<' + tag + render_attrs(attrs) + '>' + inner + '</' + tag + '>'
+        },
+    }
+}
+
+fn main() {
+    let page = Elem(
+        'div',
+        [Pair { first: 'id', second: 'app' }, Pair { first: 'class', second: 'hero' }],
+        [
+            Elem('h1', [], [Text('Hibana')]),
+            Elem('p', [Pair { first: 'lang', second: 'ja' }], [Text('火花'), Text('v0.4.1')]),
+        ],
+    )
+    let page_same = Elem(
+        'div',
+        [Pair { first: 'id', second: 'app' }, Pair { first: 'class', second: 'hero' }],
+        [
+            Elem('h1', [], [Text('Hibana')]),
+            Elem('p', [Pair { first: 'lang', second: 'ja' }], [Text('火花'), Text('v0.4.1')]),
+        ],
+    )
+    let html_fnref = render(page)
+    let html_clos = render_closure(page)
+    put(html_fnref)
+    put(`{html_fnref == html_clos},{page == page_same},{page != Text('x')}`)
+}
+"#;
+    let want_vnode = "\
+<div id=\"app\" class=\"hero\"><h1>Hibana</h1><p lang=\"ja\">火花v0.4.1</p></div>
+true,true,true
+";
+    assert_four_backends_io("recursive_vnode_hanabi", src_vnode, want_vnode, "");
+
+    // 2b. `Vec` / `Map` 越しの再帰 `enum Json`（ネスト構築・再帰シリアライズ・`==` 比較・`Eq` 実装の余帰納判定）
+    let src_json = r#"
+use std -> *
+
+enum Json {
+    Null,
+    Bool(b: bool),
+    Int(n: int),
+    Str(s: String),
+    Arr(items: Vec<Json>),
+    Obj(fields: Map<String, Json>),
+}
+
+impl Eq for Json {
+    fn eq(self, other: Json) -> bool {
+        let p = Pair { first: self, second: other }
+        match p {
+            Pair { first: Null, second: Null } -> true,
+            Pair { first: Bool(a), second: Bool(b) } -> a == b,
+            Pair { first: Int(a), second: Int(b) } -> a == b,
+            Pair { first: Str(a), second: Str(b) } -> a == b,
+            Pair { first: Arr(a), second: Arr(b) } -> a == b,
+            Pair { first: Obj(a), second: Obj(b) } -> a == b,
+            _ -> false,
+        }
+    }
+}
+
+fn serialize(j: Json) -> String {
+    match j {
+        Null -> 'null',
+        Bool(b) -> if b { 'true' } else { 'false' },
+        Int(n) -> n.to_string(),
+        Str(s) -> '"' + s + '"',
+        Arr(xs) -> '[' + xs.map(serialize).join_str(',') + ']',
+        Obj(m) -> {
+            let parts = m.entries().map({ p -> '"' + p.first + '":' + serialize(p.second) })
+            '{' + parts.join_str(',') + '}'
+        },
+    }
+}
+
+fn main() {
+    let meta1 = Map::empty<String, Json>().insert('ok', Bool(true)).insert('ver', Int(41))
+    let doc1 = Obj(
+        Map::empty<String, Json>()
+            .insert('name', Str('hibana'))
+            .insert('tags', Arr([Str('wasm'), Str('native'), Null]))
+            .insert('meta', Obj(meta1)),
+    )
+    // キー挿入順序が異なる Map を持つ Json 同士でも `impl Eq for Json` + `Map::eq` で意味論等価になる！
+    let meta2 = Map::empty<String, Json>().insert('ver', Int(41)).insert('ok', Bool(true))
+    let doc2 = Obj(
+        Map::empty<String, Json>()
+            .insert('meta', Obj(meta2))
+            .insert('tags', Arr([Str('wasm'), Str('native'), Null]))
+            .insert('name', Str('hibana')),
+    )
+    let doc3 = Obj(Map::empty<String, Json>().insert('name', Str('other')))
+    put(serialize(doc1))
+    put(`{doc1 == doc2},{doc1 == doc3},{doc1 != doc3}`)
+}
+"#;
+    let want_json = "\
+{\"name\":\"hibana\",\"tags\":[\"wasm\",\"native\",null],\"meta\":{\"ok\":true,\"ver\":41}}
+true,false,true
+";
+    assert_four_backends_io("recursive_json", src_json, want_json, "");
+
+    // 3 & 4. 相互再帰 `struct Forest` / `enum RoseTree` + ジェネリック再帰 `enum List<T>`（`List<int>`, `List<String>`, 細分化 `List<Byte> -> List<int>`）
+    let src_mutual_and_generic = r#"
+use std -> *
+
+type Byte = int[x -> 0 <= x && x <= 255]
+
+struct Forest {
+    trees: Vec<RoseTree>,
+}
+
+enum RoseTree {
+    Node(val: int, sub: Forest),
+}
+
+fn sum_forest(f: Forest) -> int {
+    let mut acc = 0
+    for t in f.trees {
+        acc = acc + sum_rose(t)
+    }
+    acc
+}
+
+fn sum_rose(t: RoseTree) -> int {
+    match t {
+        Node(v, sub) -> v + sum_forest(sub),
+    }
+}
+
+enum List<T> {
+    Nil,
+    Cons(head: T, tail: List<T>),
+}
+
+fn list_len<T>(xs: List<T>) -> int {
+    match xs {
+        Nil -> 0,
+        Cons(_, tail) -> 1 + list_len(tail),
+    }
+}
+
+fn sum_ints(xs: List<int>) -> int {
+    match xs {
+        Nil -> 0,
+        Cons(h, tail) -> h + sum_ints(tail),
+    }
+}
+
+fn join_list(xs: List<String>, sep: String) -> String {
+    match xs {
+        Nil -> '',
+        Cons(h, Nil) -> h,
+        Cons(h, tail) -> h + sep + join_list(tail, sep),
+    }
+}
+
+fn main() {
+    let leaf_f = Forest { trees: [] }
+    let r = Node(
+        10,
+        Forest {
+            trees: [
+                Node(20, leaf_f),
+                Node(5, Forest { trees: [Node(7, leaf_f)] }),
+            ],
+        },
+    )
+    put(sum_rose(r))
+    put(r == Node(10, Forest { trees: [Node(20, leaf_f), Node(5, Forest { trees: [Node(7, leaf_f)] })] }))
+    put(r)
+
+    let nums: List<int> = Cons(10, Cons(20, Cons(30, Nil)))
+    let words: List<String> = Cons('hi', Cons('ba', Cons('na', Nil)))
+    let bytes: List<Byte> = Cons(3, Cons(4, Cons(5, Nil)))
+    put(`{list_len(nums)},{sum_ints(nums)},{sum_ints(bytes)}`)
+    put(`{list_len(words)},{join_list(words, '-')}`)
+    put(`{nums == Cons(10, Cons(20, Cons(30, Nil)))},{words == Cons('hi', Nil)}`)
+    put(words)
+}
+"#;
+    let want_mutual_and_generic = "\
+42
+true
+Node(10, Forest { trees: [Node(20, Forest { trees: [] }), Node(5, Forest { trees: [Node(7, Forest { trees: [] })] })] })
+3,60,12
+3,hi-ba-na
+true,false
+Cons(\"hi\", Cons(\"ba\", Cons(\"na\", Nil)))
+";
+    assert_four_backends_io(
+        "mutual_forest_and_generic_list",
+        src_mutual_and_generic,
+        want_mutual_and_generic,
+        "",
+    );
+
+    // WASM ライブラリ境界で再帰構造体を公開した際にスタックオーバーフローせず診断エラーを返すことも検証
+    let err = hibana::compile_wasm_library(
+        "pub struct Loop { next: Vec<Loop> }\npub fn bad(x: Loop) -> int with {} { 0 }\n",
+        None,
+        &["bad"],
+    )
+    .expect_err("recursive struct at WASM library boundary must fail cleanly");
+    assert!(
+        err.to_string().contains("再帰構造体"),
+        "unexpected wasm boundary error: {err}"
+    );
+}

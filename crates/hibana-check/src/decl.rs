@@ -130,6 +130,7 @@ pub struct GlobalCtx<'a> {
     pub mono_default_methods: HashMap<MonoDefaultMethodKey, MonoFnSig>,
 
     pub non_generic_effects: HashMap<HirFnId, BTreeSet<EffectInst>>,
+    pub coerce_helpers: HashMap<(PhysicalRep, PhysicalRep), FnId>,
     pub worklist: Vec<MonoJob>,
     pub core_functions: Vec<Function>,
 }
@@ -192,6 +193,7 @@ impl<'a> GlobalCtx<'a> {
             mono_impl_methods: HashMap::new(),
             mono_default_methods: HashMap::new(),
             non_generic_effects: HashMap::new(),
+            coerce_helpers: HashMap::new(),
             worklist: Vec::new(),
             core_functions: Vec::new(),
         }
@@ -564,13 +566,9 @@ impl<'a> GlobalCtx<'a> {
                 self.physical_rep_of_ty(elem, extra_facts)?,
             ))),
             Ty::Struct(sid, args) => {
-                let info = self.ensure_mono_struct(*sid, args)?;
-                Ok(PhysicalRep::Struct(info.core_id))
+                Ok(PhysicalRep::Struct(self.ensure_mono_struct_id(*sid, args)?))
             }
-            Ty::Enum(eid, args) => {
-                let info = self.ensure_mono_enum(*eid, args)?;
-                Ok(PhysicalRep::Enum(info.core_id))
-            }
+            Ty::Enum(eid, args) => Ok(PhysicalRep::Enum(self.ensure_mono_enum_id(*eid, args)?)),
             Ty::Fn {
                 params,
                 ret,
@@ -605,7 +603,7 @@ impl<'a> GlobalCtx<'a> {
         }
     }
 
-    pub fn ensure_mono_struct(&mut self, sid: HirStructId, args: &[Ty]) -> R<MonoStructInfo> {
+    pub fn ensure_mono_struct_id(&mut self, sid: HirStructId, args: &[Ty]) -> R<StructId> {
         let hst = self.structs_hir[&sid];
         if hst.type_params.len() != args.len() {
             return self.err("構造体の型引数数が一致しません", hst.span);
@@ -615,41 +613,52 @@ impl<'a> GlobalCtx<'a> {
             let r = self.physical_rep_of_ty(a, &[])?;
             keys.push(MonoTypeKey::from_ty_and_rep(a, &r));
         }
-        let existing_id = self.mono_structs.get(&(sid, keys.clone())).copied();
-        let core_id = if let Some(cid) = existing_id {
-            cid
-        } else {
-            let cid = StructId(self.core_structs.len() as u32);
-            let display_name = qualified_display(&self.mod_prefixes, hst.module, &hst.name);
-            self.core_structs.push(StructDef {
-                id: cid,
-                name: display_name,
-                is_tuple: hst.is_tuple,
-                fields: Vec::new(),
-            });
-            self.mono_structs.insert((sid, keys), cid);
-            cid
-        };
+        if let Some(&cid) = self.mono_structs.get(&(sid, keys.clone())) {
+            return Ok(cid);
+        }
+        let cid = StructId(self.core_structs.len() as u32);
+        let display_name = qualified_display(&self.mod_prefixes, hst.module, &hst.name);
+        self.core_structs.push(StructDef {
+            id: cid,
+            name: display_name,
+            is_tuple: hst.is_tuple,
+            fields: Vec::new(),
+        });
+        self.mono_structs.insert((sid, keys), cid);
+        let fields = self.resolve_mono_struct_fields(sid, args)?;
+        self.core_structs[cid.0 as usize].fields = fields
+            .into_iter()
+            .map(|(fname, _, frep)| (fname, frep))
+            .collect();
+        Ok(cid)
+    }
 
+    pub fn ensure_mono_struct(&mut self, sid: HirStructId, args: &[Ty]) -> R<MonoStructInfo> {
+        let core_id = self.ensure_mono_struct_id(sid, args)?;
+        let fields = self.resolve_mono_struct_fields(sid, args)?;
+        Ok(MonoStructInfo { core_id, fields })
+    }
+
+    fn resolve_mono_struct_fields(
+        &mut self,
+        sid: HirStructId,
+        args: &[Ty],
+    ) -> R<Vec<(String, Ty, PhysicalRep)>> {
+        let hst = self.structs_hir[&sid];
         let mut subst = SubstEnv::default();
         for (tp, arg_ty) in hst.type_params.iter().zip(args) {
             subst.types.insert(tp.id, arg_ty.clone());
         }
         let mut fields = Vec::with_capacity(hst.fields.len());
-        let mut core_fields = Vec::with_capacity(hst.fields.len());
         for (fname, fhty) in &hst.fields {
             let fty = self.resolve_type(fhty, &subst, None, &HashMap::new())?;
             let frep = self.physical_rep_of_ty(&fty, &[])?;
-            core_fields.push((fname.clone(), frep.clone()));
             fields.push((fname.clone(), fty, frep));
         }
-        if existing_id.is_none() {
-            self.core_structs[core_id.0 as usize].fields = core_fields;
-        }
-        Ok(MonoStructInfo { core_id, fields })
+        Ok(fields)
     }
 
-    pub fn ensure_mono_enum(&mut self, eid: HirEnumId, args: &[Ty]) -> R<MonoEnumInfo> {
+    pub fn ensure_mono_enum_id(&mut self, eid: HirEnumId, args: &[Ty]) -> R<EnumId> {
         let hen = self.enums_hir[&eid];
         if hen.type_params.len() != args.len() {
             return self.err("列挙型の型引数数が一致しません", hen.span);
@@ -659,50 +668,58 @@ impl<'a> GlobalCtx<'a> {
             let r = self.physical_rep_of_ty(a, &[])?;
             keys.push(MonoTypeKey::from_ty_and_rep(a, &r));
         }
-        let existing_id = self.mono_enums.get(&(eid, keys.clone())).copied();
-        let core_id = if let Some(cid) = existing_id {
-            cid
-        } else {
-            let cid = EnumId(self.core_enums.len() as u32);
-            let enum_disp = qualified_display(&self.mod_prefixes, hen.module, &hen.name);
-            self.core_enums.push(EnumDef {
-                id: cid,
-                name: enum_disp,
-                variants: Vec::new(),
-            });
-            self.mono_enums.insert((eid, keys), cid);
-            cid
-        };
+        if let Some(&cid) = self.mono_enums.get(&(eid, keys.clone())) {
+            return Ok(cid);
+        }
+        let cid = EnumId(self.core_enums.len() as u32);
+        let enum_disp = qualified_display(&self.mod_prefixes, hen.module, &hen.name);
+        self.core_enums.push(EnumDef {
+            id: cid,
+            name: enum_disp,
+            variants: Vec::new(),
+        });
+        self.mono_enums.insert((eid, keys), cid);
+        let variants = self.resolve_mono_enum_variants(eid, args)?;
+        self.core_enums[cid.0 as usize].variants = variants
+            .into_iter()
+            .map(|v| EnumVariantDef {
+                name: v.name,
+                fields: v.fields.into_iter().map(|(_, _, frep)| frep).collect(),
+            })
+            .collect();
+        Ok(cid)
+    }
 
+    pub fn ensure_mono_enum(&mut self, eid: HirEnumId, args: &[Ty]) -> R<MonoEnumInfo> {
+        let core_id = self.ensure_mono_enum_id(eid, args)?;
+        let variants = self.resolve_mono_enum_variants(eid, args)?;
+        Ok(MonoEnumInfo { core_id, variants })
+    }
+
+    fn resolve_mono_enum_variants(
+        &mut self,
+        eid: HirEnumId,
+        args: &[Ty],
+    ) -> R<Vec<MonoEnumVariantInfo>> {
+        let hen = self.enums_hir[&eid];
         let mut subst = SubstEnv::default();
         for (tp, arg_ty) in hen.type_params.iter().zip(args) {
             subst.types.insert(tp.id, arg_ty.clone());
         }
         let mut variants = Vec::with_capacity(hen.variants.len());
-        let mut core_variants = Vec::with_capacity(hen.variants.len());
         for v in &hen.variants {
             let mut vfields = Vec::with_capacity(v.fields.len());
-            let mut cfields = Vec::with_capacity(v.fields.len());
             for (fname, fhty) in &v.fields {
                 let fty = self.resolve_type(fhty, &subst, None, &HashMap::new())?;
                 let frep = self.physical_rep_of_ty(&fty, &[])?;
-                cfields.push(frep.clone());
                 vfields.push((fname.clone(), fty, frep));
             }
-            let vdisp = qualified_display(&self.mod_prefixes, hen.module, &v.name);
-            core_variants.push(EnumVariantDef {
-                name: vdisp.clone(),
-                fields: cfields,
-            });
             variants.push(MonoEnumVariantInfo {
-                name: vdisp,
+                name: qualified_display(&self.mod_prefixes, hen.module, &v.name),
                 fields: vfields,
             });
         }
-        if existing_id.is_none() {
-            self.core_enums[core_id.0 as usize].variants = core_variants;
-        }
-        Ok(MonoEnumInfo { core_id, variants })
+        Ok(variants)
     }
 
     /// 具体的な型引数・効果引数に対する関数を単相化キューに登録し、`MonoFnSig` を返す。

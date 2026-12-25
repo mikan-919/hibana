@@ -40,7 +40,7 @@ GitHub Releases からホスト環境向けのプリビルドバイナリと `SH
 curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | sh
 
 # バージョンまたは配置先を指定する場合
-curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.4.0 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.4.1 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 ### GitHub Releases（Windows `.exe` / Linux / macOS）

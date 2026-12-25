@@ -512,12 +512,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let saved_structs_len = self.g.core_structs.len();
         let saved_enums_len = self.g.core_enums.len();
         let saved_externs_len = self.g.core_externs.len();
+        let saved_fns_len = self.g.core_functions.len();
         let saved_mono_structs = self.g.mono_structs.clone();
         let saved_mono_enums = self.g.mono_enums.clone();
         let saved_mono_fns = self.g.mono_fns.clone();
         let saved_mono_impl = self.g.mono_impl_methods.clone();
         let saved_mono_default = self.g.mono_default_methods.clone();
         let saved_extern_map = self.g.extern_map.clone();
+        let saved_coerce = self.g.coerce_helpers.clone();
 
         let out = self.check_expr(expr, None).map(|c| c.ty).ok();
 
@@ -532,12 +534,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         self.g.core_structs.truncate(saved_structs_len);
         self.g.core_enums.truncate(saved_enums_len);
         self.g.core_externs.truncate(saved_externs_len);
+        self.g.core_functions.truncate(saved_fns_len);
         self.g.mono_structs = saved_mono_structs;
         self.g.mono_enums = saved_mono_enums;
         self.g.mono_fns = saved_mono_fns;
         self.g.mono_impl_methods = saved_mono_impl;
         self.g.mono_default_methods = saved_mono_default;
         self.g.extern_map = saved_extern_map;
+        self.g.coerce_helpers = saved_coerce;
 
         out.or_else(|| {
             if let HirExprKind::Index { base, .. } = &expr.kind
