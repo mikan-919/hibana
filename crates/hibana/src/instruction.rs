@@ -262,7 +262,8 @@ hibana のマクロはフロントエンドで衛生的に展開され、**展�
 - `syntax Name = Pattern` で再利用可能な文法規則を定義できます。
   - 空白なし隣接は `'@' ~ ident:Ident` のように `~` で繋ぎます。
   - 繰り返しは `item*`、`item+`、`item?`、区切り付き繰り返しは `(item:Expr) % ','`。
-  - 主な構文カテゴリ: `Ident`, `Int`, `Float`, `String`, `Template`, `Expr`, `Block`, `Stmt`, `Type`, `Text`。
+  - 主な構文カテゴリ: `Ident`, `Int`, `Float`, `String`, `Template`, `Atom`, `Expr`, `Block`, `Stmt`, `Type`, `Text`。
+  - **`Atom` と `Expr` の使い分け**: `Atom` は二項演算子（`<`, `+` 等）を後続から消費しない 1 個の一次・後置式（式マクロ呼び出し `<h1 ...>...</h1>`・`<input ... />`・`<>...</>`、`{ expr }` ブロック式、リテラル、関数・UFCS チェーン等）にマッチし、`syn<Atom>` としてそのまま `$x` に展開できます。JSX の子要素や属性値のように空白・改行区切りで要素を並べる DSL には `Atom`（例: `children:Atom*`、`val:Atom`）を使うのが定石です。
 - `macro Name(Pattern) { quote { ... } }` の中で `$x`、`$x.field`、`${文字列や計算式}`、`$( ... )*` を使って構文木を組み立てます。
 - マクロ内で束縛した変数名は自動的に衛生マーク（`SyntaxContext`）で分離され、呼び出し側の同名変数を汚染・捕捉しません。
 
@@ -298,6 +299,91 @@ fn main() {
             put(header)
         }
     }
+}
+```
+
+## 3. `Atom` と再帰 `enum` による本物の JSX / フラグメント記法の定石
+
+`Atom` カテゴリを使うと、React / JSX と同じく `[]` もカンマも余計な外側 `{}` もなしで `<tag attr='...' dyn={expr}>...</tag>`・`<input ... />`・`<>...</>` をユーザーランド衛生マクロだけで完結定義できます（閉じタグ不一致は `error(...)` でコンパイル時エラーにできます）。
+
+```hibana
+use std -> *
+
+pub struct Attr {
+    name: String,
+    val: String,
+}
+
+pub enum VNode {
+    Elem(tag: String, attrs: Vec<Attr>, children: Vec<VNode>),
+    Frag(children: Vec<VNode>),
+    Text(s: String),
+}
+
+fn txt(s: String) -> VNode { Text(s) }
+fn frag(cs: Vec<VNode>) -> VNode { Frag(cs) }
+
+syntax JsxAttr = key:Ident '=' val:Atom
+
+macro JsxElem('<' ~ open:Ident attrs:JsxAttr* '>' children:Atom* '</' ~ close:Ident ~ '>') {
+    if str_of(open) != str_of(close) {
+        error('JSX closing tag mismatch: <' + str_of(open) + '> vs </' + str_of(close) + '>')
+    }
+    quote {
+        Elem(
+            ${str_of(open)},
+            [$( Attr { name: ${str_of(attrs.key)}, val: $attrs.val } ),*],
+            [$( $children ),*],
+        )
+    }
+}
+
+macro JsxVoid('<' ~ tag:Ident attrs:JsxAttr* '/>') {
+    quote {
+        Elem(
+            ${str_of(tag)},
+            [$( Attr { name: ${str_of(attrs.key)}, val: $attrs.val } ),*],
+            [],
+        )
+    }
+}
+
+macro JsxFrag('<' ~ '>' children:Atom* '</' ~ '>') {
+    quote {
+        Frag([$( $children ),*])
+    }
+}
+
+fn render(node: VNode) -> String {
+    match node {
+        Text(s) -> s,
+        Frag(cs) -> cs.map(render).join_str(''),
+        Elem(tag, attrs, cs) -> {
+            let a = attrs.map({ x -> ' ' + x.name + '="' + x.val + '"' }).join_str('')
+            let body = cs.map(render).join_str('')
+            if cs.len() == 0 && tag == 'input' {
+                '<' + tag + a + ' />'
+            } else {
+                '<' + tag + a + '>' + body + '</' + tag + '>'
+            }
+        },
+    }
+}
+
+fn main() {
+    let theme = 'dark'
+    let title = 'Hanabi'
+    let tasks = ['routing', 'ssr']
+    let card = <section class='card' data_theme={theme}>
+        <h1>{txt(title)}</h1>
+        <>
+            <ul class='features'>
+                {tasks.map({ t -> <li class='item'>{txt(t)}</li> }).frag()}
+            </ul>
+            <input name='title' placeholder='New task...' />
+        </>
+    </section>
+    put(card.render())
 }
 ```
 "#;

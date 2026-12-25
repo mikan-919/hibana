@@ -460,6 +460,25 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(SynNode::Str(raw.clone()))
             }
+            (BuiltinCat::Atom, _) => {
+                // `</tag>` や `</>` の先頭 `<` `/` は一次式・マクロ呼び出しになりえないため即座に不一致とする。
+                if self.cur().tok == Tok::Punct("<")
+                    && self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|n| n.tok == Tok::Punct("/") && !n.gap_before)
+                {
+                    return Err(Miss::Fail);
+                }
+                let saved = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let res = self
+                    .parse_postfix()
+                    .map(SynNode::Expr)
+                    .map_err(|_| Miss::Fail);
+                self.allow_struct_lit = saved;
+                res
+            }
             (BuiltinCat::Expr, _) => {
                 let saved = self.allow_struct_lit;
                 self.allow_struct_lit = true;

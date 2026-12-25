@@ -22,7 +22,7 @@
   3. 単項 `-`, `!`
   4. `*`, `/`, `%`
   5. `+`, `-`（`String + String` は文字列連結）
-  6. `==`, `!=`, `<`, `<=`, `>`, `>=`
+  6. `==`, `!=`, `<`（ただし空白なし `</` は閉じタグ開始として除外）, `<=`, `>`, `>=`
   7. 短絡論理積 `&&`（左辺の真偽条件は右辺の細分化型証明の仮定に伝播する）
   8. 短絡論理和 `||`
 
@@ -41,6 +41,7 @@
 
 - **構造体 `struct`**: 名前付きフィールド `struct Point<T> { x: T, y: T }` およびタプル構造体 `struct UserId(int[x -> x > 0])`。
 - **列挙型 `enum`**: `enum Option<A> { None, Some(value: A) }`、`enum Result<A, E> { Ok(value: A), Err(error: E) }`。
+- **自己再帰・相互再帰データ型**: `struct` / `enum` は直接再帰（`enum List<T> { Nil, Cons(T, List<T>) }`）および `Vec` / `Map` 経由・相互再帰（`enum VNode { Elem(String, Vec<Attr>, Vec<VNode>), Frag(Vec<VNode>), Text(String) }`, `struct Forest` / `enum RoseTree`）をサポートし、`==` / `!=` 構造等価比較・`to_string()` / `put()`・パターンマッチが全 4 バックエンドで一致する。
 - **単相化（Monomorphization）**: すべてのジェネリック型・関数・トレイト実装は具体型および具体 `PhysicalRep` ごとに単相化される。
 - **`match` と網羅性検査**: リテラル、変数束縛、ワイルドカード `_`、入れ子の構造体・バリアント分解をサポートし、非網羅パターンをコンパイル時に拒否する。
 
@@ -71,6 +72,7 @@
 
 - `use foo::bar`、`use foo::bar -> { A, B }`、`use foo::bar -> *`。`pub` 宣言のみ他モジュールから参照可能。
 - `syntax Name = Pattern` および `macro Name(Pattern) [-> Expr | Stmt | Decl] { quote { ... } | .do() }` により、フロントエンドで衛生的に構文拡張を展開する。
+- 組込構文カテゴリ: `Ident`, `Int`, `Float`, `String`, `Template`, `Atom`（二項演算子を後続から消費しない一次・後置式および式マクロ呼び出し）, `Expr`, `Block`, `Stmt`, `Type`, `Text`。`Atom` と `</` 閉じタグ先読みにより、`<tag attr='...' dyn={expr}><h1>{expr}</h1><input ... /></tag>` およびフラグメント `<>...</>` 等のネスト DSL を `[]` やカンマなしで定義・整形できる。
 
 ## 7. 標準ライブラリ・組込テスト・CLI
 

@@ -514,7 +514,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let saved_externs_len = self.g.core_externs.len();
         let saved_fns_len = self.g.core_functions.len();
         let saved_mono_structs = self.g.mono_structs.clone();
+        let saved_struct_infos = self.g.mono_struct_infos.clone();
         let saved_mono_enums = self.g.mono_enums.clone();
+        let saved_enum_infos = self.g.mono_enum_infos.clone();
         let saved_mono_fns = self.g.mono_fns.clone();
         let saved_mono_impl = self.g.mono_impl_methods.clone();
         let saved_mono_default = self.g.mono_default_methods.clone();
@@ -536,7 +538,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         self.g.core_externs.truncate(saved_externs_len);
         self.g.core_functions.truncate(saved_fns_len);
         self.g.mono_structs = saved_mono_structs;
+        self.g.mono_struct_infos = saved_struct_infos;
         self.g.mono_enums = saved_mono_enums;
+        self.g.mono_enum_infos = saved_enum_infos;
         self.g.mono_fns = saved_mono_fns;
         self.g.mono_impl_methods = saved_mono_impl;
         self.g.mono_default_methods = saved_mono_default;

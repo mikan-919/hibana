@@ -47,10 +47,18 @@ impl<'a> Parser<'a> {
     fn parse_cmp(&mut self) -> R<Expr> {
         let mut lhs = self.parse_add()?;
         while !self.cur().nl_before {
+            // `</tag>` や `</>`（空白なし `<` `/`）は閉じタグの開始であり、単項前置 `/` が存在しないため二項比較 `<` として消費しない。
             let op = match &self.cur().tok {
                 Tok::Punct("==") => Some(BinaryOp::Eq),
                 Tok::Punct("!=") => Some(BinaryOp::Ne),
-                Tok::Punct("<") => Some(BinaryOp::Lt),
+                Tok::Punct("<")
+                    if !self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|n| n.tok == Tok::Punct("/") && !n.gap_before) =>
+                {
+                    Some(BinaryOp::Lt)
+                }
                 Tok::Punct("<=") => Some(BinaryOp::Le),
                 Tok::Punct(">") => Some(BinaryOp::Gt),
                 Tok::Punct(">=") => Some(BinaryOp::Ge),
@@ -177,7 +185,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_postfix(&mut self) -> R<Expr> {
+    pub(crate) fn parse_postfix(&mut self) -> R<Expr> {
         let mut expr = self.parse_primary()?;
         loop {
             if self.cur().nl_before && !self.is_punct(".") && !self.is_punct("?") {
