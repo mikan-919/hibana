@@ -50,35 +50,53 @@ fn is_self_close(toks: &[Token], k: usize) -> bool {
             .is_some_and(|n| tok_str(n) == ">" && !n.gap_before)
 }
 
-/// `</` `Ident` `>`（空白なし `<` `/`）かどうか。該当すれば閉じ `>` のインデックスを返す。
+/// `</` `Ident` `>` またはフラグメント閉じ `</>`（空白なし `<` `/`）かどうか。該当すれば閉じ `>` のインデックスを返す。
 fn close_tag_end(toks: &[Token], k: usize) -> Option<usize> {
     if tok_str(&toks[k]) == "<"
         && toks
             .get(k + 1)
             .is_some_and(|n| tok_str(n) == "/" && !n.gap_before)
-        && matches!(toks.get(k + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
-        && toks.get(k + 3).is_some_and(|n| tok_str(n) == ">")
     {
-        Some(k + 3)
-    } else {
-        None
+        if toks.get(k + 2).is_some_and(|n| tok_str(n) == ">") {
+            return Some(k + 2);
+        }
+        if matches!(toks.get(k + 2).map(|t| &t.tok), Some(Tok::Ident(_)))
+            && toks.get(k + 3).is_some_and(|n| tok_str(n) == ">")
+        {
+            return Some(k + 3);
+        }
     }
+    None
 }
 
-/// `i` 番目から始まる JSX 形式要素 `<tag ...>...</tag>` または `<tag .../>` の終端トークン番号。
+/// `i` 番目から始まる JSX 形式要素 `<tag ...>...</tag>`・`<tag .../>`・`<>...</>` の終端トークン番号。
 fn jsx_end(toks: &[Token], i: usize) -> Option<usize> {
-    let starts = |k: usize| {
+    let starts_tag = |k: usize| {
         tok_str(&toks[k]) == "<"
             && matches!(toks.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
             && !toks[k + 1].gap_before
     };
-    if !starts(i) || (i > 0 && (ends_value(&toks[i - 1]) || tok_str(&toks[i - 1]) == ">")) {
+    let starts_frag = |k: usize| {
+        tok_str(&toks[k]) == "<"
+            && toks
+                .get(k + 1)
+                .is_some_and(|n| tok_str(n) == ">" && !n.gap_before)
+    };
+    let starts = |k: usize| starts_tag(k) || starts_frag(k);
+    if !starts(i)
+        || (i > 0
+            && !toks[i].nl_before
+            && (ends_value(&toks[i - 1]) || tok_str(&toks[i - 1]) == ">"))
+    {
         return None;
     }
     let mut depth = 0usize;
     let mut k = i;
     while k < toks.len() {
-        if starts(k) {
+        if starts_frag(k) {
+            depth += 1;
+            k += 2;
+        } else if starts_tag(k) {
             depth += 1;
             k += 1;
         } else if is_self_close(toks, k) {

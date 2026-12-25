@@ -80,6 +80,7 @@ pub enum BuiltinCat {
     Float,
     Str,
     Template,
+    Atom,
     Expr,
     Block,
     Stmt,
@@ -93,6 +94,7 @@ pub(crate) fn builtin_cat(name: &str) -> Option<BuiltinCat> {
         "Float" => BuiltinCat::Float,
         "String" => BuiltinCat::Str,
         "Template" => BuiltinCat::Template,
+        "Atom" => BuiltinCat::Atom,
         "Expr" => BuiltinCat::Expr,
         "Block" => BuiltinCat::Block,
         "Stmt" => BuiltinCat::Stmt,
@@ -582,7 +584,7 @@ impl MacroGrammar {
             let first = self.first_pat(&pat, &mut Vec::new())?;
             if first.0.contains(&First::ExprOrStmt) {
                 return Err(Error::new(format!(
-                    "マクロ {} が Expr か Stmt で始まる（左再帰になる）",
+                    "マクロ {} が Atom・Expr・Stmt で始まる（左再帰になる）",
                     self.macros[i].key
                 ))
                 .at(self.macros[i].span));
@@ -724,7 +726,7 @@ impl MacroGrammar {
             Atom::Text(_) => (vec![First::Any], false),
             Atom::Builtin(b) => (
                 vec![match b {
-                    BuiltinCat::Expr | BuiltinCat::Stmt => First::ExprOrStmt,
+                    BuiltinCat::Atom | BuiltinCat::Expr | BuiltinCat::Stmt => First::ExprOrStmt,
                     BuiltinCat::Block => First::Lit("{".into()),
                     BuiltinCat::Type => First::Class(BuiltinCat::Ident),
                     other => First::Class(*other),

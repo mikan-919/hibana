@@ -117,9 +117,11 @@ pub struct GlobalCtx<'a> {
     pub enum_names: HashMap<HirEnumId, String>,
 
     pub mono_structs: HashMap<(HirStructId, Vec<MonoTypeKey>), StructId>,
+    pub mono_struct_infos: HashMap<(StructId, Vec<String>), MonoStructInfo>,
     pub core_structs: Vec<StructDef>,
 
     pub mono_enums: HashMap<(HirEnumId, Vec<MonoTypeKey>), EnumId>,
+    pub mono_enum_infos: HashMap<(EnumId, Vec<String>), MonoEnumInfo>,
     pub core_enums: Vec<EnumDef>,
 
     pub extern_map: HashMap<HirExternFnId, ExternFnId>,
@@ -184,8 +186,10 @@ impl<'a> GlobalCtx<'a> {
             struct_names,
             enum_names,
             mono_structs: HashMap::new(),
+            mono_struct_infos: HashMap::new(),
             core_structs: Vec::new(),
             mono_enums: HashMap::new(),
+            mono_enum_infos: HashMap::new(),
             core_enums: Vec::new(),
             extern_map: HashMap::new(),
             core_externs: Vec::new(),
@@ -627,16 +631,30 @@ impl<'a> GlobalCtx<'a> {
         self.mono_structs.insert((sid, keys), cid);
         let fields = self.resolve_mono_struct_fields(sid, args)?;
         self.core_structs[cid.0 as usize].fields = fields
-            .into_iter()
-            .map(|(fname, _, frep)| (fname, frep))
+            .iter()
+            .map(|(fname, _, frep)| (fname.clone(), frep.clone()))
             .collect();
+        let sigs: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+        self.mono_struct_infos.insert(
+            (cid, sigs),
+            MonoStructInfo {
+                core_id: cid,
+                fields,
+            },
+        );
         Ok(cid)
     }
 
     pub fn ensure_mono_struct(&mut self, sid: HirStructId, args: &[Ty]) -> R<MonoStructInfo> {
         let core_id = self.ensure_mono_struct_id(sid, args)?;
+        let key = (core_id, args.iter().map(|a| format!("{a:?}")).collect());
+        if let Some(info) = self.mono_struct_infos.get(&key) {
+            return Ok(info.clone());
+        }
         let fields = self.resolve_mono_struct_fields(sid, args)?;
-        Ok(MonoStructInfo { core_id, fields })
+        let info = MonoStructInfo { core_id, fields };
+        self.mono_struct_infos.insert(key, info.clone());
+        Ok(info)
     }
 
     fn resolve_mono_struct_fields(
@@ -681,19 +699,33 @@ impl<'a> GlobalCtx<'a> {
         self.mono_enums.insert((eid, keys), cid);
         let variants = self.resolve_mono_enum_variants(eid, args)?;
         self.core_enums[cid.0 as usize].variants = variants
-            .into_iter()
+            .iter()
             .map(|v| EnumVariantDef {
-                name: v.name,
-                fields: v.fields.into_iter().map(|(_, _, frep)| frep).collect(),
+                name: v.name.clone(),
+                fields: v.fields.iter().map(|(_, _, frep)| frep.clone()).collect(),
             })
             .collect();
+        let sigs: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+        self.mono_enum_infos.insert(
+            (cid, sigs),
+            MonoEnumInfo {
+                core_id: cid,
+                variants,
+            },
+        );
         Ok(cid)
     }
 
     pub fn ensure_mono_enum(&mut self, eid: HirEnumId, args: &[Ty]) -> R<MonoEnumInfo> {
         let core_id = self.ensure_mono_enum_id(eid, args)?;
+        let key = (core_id, args.iter().map(|a| format!("{a:?}")).collect());
+        if let Some(info) = self.mono_enum_infos.get(&key) {
+            return Ok(info.clone());
+        }
         let variants = self.resolve_mono_enum_variants(eid, args)?;
-        Ok(MonoEnumInfo { core_id, variants })
+        let info = MonoEnumInfo { core_id, variants };
+        self.mono_enum_infos.insert(key, info.clone());
+        Ok(info)
     }
 
     fn resolve_mono_enum_variants(
