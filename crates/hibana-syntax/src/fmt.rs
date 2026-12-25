@@ -9,8 +9,24 @@ const OPEN: &[&str] = &["(", "[", "{"];
 const CLOSE: &[&str] = &[")", "]", "}"];
 const BIN: &[&str] = &["=", "==", "!=", "<=", ">=", "&&", "||", "=>", "->"];
 const STARTS: &[&str] = &[
-    "fn", "let", "type", "syntax", "macro", "use", "module", "extern", "return", "exit", "trait",
-    "impl", "struct", "enum", "pub", "break", "continue",
+    "fn",
+    "let",
+    "type",
+    "syntax",
+    "macro",
+    "use",
+    "module",
+    "extern",
+    "return",
+    "exit",
+    "trait",
+    "capability",
+    "impl",
+    "struct",
+    "enum",
+    "pub",
+    "break",
+    "continue",
 ];
 
 fn tok_str(t: &Token) -> &str {
@@ -284,7 +300,19 @@ pub fn format(src: &str) -> R<String> {
 
     let after = format_tokens(&out)?;
     let key = |ts: &[Token]| -> Vec<(Tok, bool)> {
-        ts.iter().map(|t| (t.tok.clone(), t.nl_before)).collect()
+        ts.iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let tok = match &t.tok {
+                    Tok::Template { raw, .. } => Tok::Template {
+                        raw: raw.clone(),
+                        parts: Vec::new(),
+                    },
+                    other => other.clone(),
+                };
+                (tok, idx > 0 && t.nl_before)
+            })
+            .collect()
     };
     if key(&toks) != key(&after) {
         return Err(Error::new(

@@ -1,41 +1,36 @@
-trait Logger {
-    fn log(self, msg: String)
+capability Logger {
+    fn log(msg: String) with Console
 }
 
-struct SimpleLogger {}
-impl Logger for SimpleLogger {
-    fn log(self, msg: String) { put(msg) }
+struct PrefixSink {
+    prefix: String,
 }
 
-fn make_logger() -> SimpleLogger {
+fn make_plain_prefix() -> String {
     put('created')
-    SimpleLogger {}
+    ''
 }
 
-struct PrefixLogger { prefix: String }
-impl Logger for PrefixLogger {
-    fn log(self, msg: String) { put(self.prefix + msg) }
+fn emit(msg: String) with Logger {
+    Logger::log(msg)
 }
 
-fn emit(msg: String)
-with Logger(logger) {
-    logger.log(msg)
-}
-
-fn forward(msg: String)
-with Logger(logger) {
+fn forward(msg: String) with Logger {
     emit(msg)
 }
 
 fn main() {
-    with Logger(make_logger()) {
+    let plain = make_plain_prefix()
+    with Logger { log(msg) -> put(plain + msg) } in {
         forward('plain')
-        with Logger(PrefixLogger { prefix: '[DEBUG] ' }) {
+        let dbg = PrefixSink { prefix: '[DEBUG] ' }
+        with Logger { log(msg) -> put(dbg.prefix + msg) } in {
             forward('inner')
         }
         emit('restored')
     }
-    with Logger(PrefixLogger { prefix: '[OTHER] ' }) {
+    let other = PrefixSink { prefix: '[OTHER] ' }
+    with Logger { log(msg) -> put(other.prefix + msg) } in {
         emit('other')
     }
 }

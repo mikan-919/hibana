@@ -2,9 +2,9 @@ use std::math
 use std::math -> { floor }
 
 fn main() {
-    put(math::sqrt(9))
-    put(math::sqrt(2.25))
-    put(floor(2.75))
+    put(math::sqrt(9.0))
+    put((2.25).sqrt())
+    put((2.75).floor())
     put(floor(-2.25))
-    put(floor(5))
+    put((5.0).floor())
 }

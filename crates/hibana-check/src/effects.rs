@@ -3,8 +3,8 @@
 use crate::decl::GlobalCtx;
 use crate::ty::{EffectInst, SubstEnv};
 use hibana_hir::{
-    BUILTIN_ASYNC_TRAIT, BuiltinCall, HirBlock, HirEffectItem, HirExpr, HirExprKind, HirFnId,
-    HirLocalId, HirStmt,
+    BUILTIN_ASYNC_TRAIT, BUILTIN_FAIL_TRAIT, BuiltinCall, HirBlock, HirEffectItem, HirExpr,
+    HirExprKind, HirFnId, HirLocalId, HirStmt, HirTypeKind,
 };
 use hibana_span::R;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -33,7 +33,8 @@ impl<'a> GlobalCtx<'a> {
                 if !f.type_params.is_empty() || !f.effect_params.is_empty() || f.effects.is_some() {
                     continue;
                 }
-                let inferred = self.collect_effects_in_block(&f.body);
+                let mut inferred = self.collect_effects_in_block(&f.body);
+                inferred.retain(|e| e.trait_id != BUILTIN_FAIL_TRAIT.0);
                 if self.non_generic_effects.get(&f.id) != Some(&inferred) {
                     self.non_generic_effects.insert(f.id, inferred);
                     changed = true;
@@ -115,9 +116,26 @@ impl<'a> GlobalCtx<'a> {
             | HirExprKind::Lambda { .. } => {}
             HirExprKind::Unary { expr: inner, .. }
             | HirExprKind::Field { base: inner, .. }
-            | HirExprKind::Try(inner)
             | HirExprKind::Exit(inner) => {
                 out.extend(self.collect_effects_in_expr(inner));
+            }
+            HirExprKind::Propagate {
+                expr: inner,
+                err_map,
+            } => {
+                out.extend(self.collect_effects_in_expr(inner));
+                if let Some(m) = err_map {
+                    out.extend(self.collect_effects_in_block(&m.body));
+                }
+                out.insert(EffectInst {
+                    trait_id: BUILTIN_FAIL_TRAIT.0,
+                    type_args: Vec::new(),
+                });
+            }
+            HirExprKind::TryBlock(b) => {
+                let mut body_effs = self.collect_effects_in_block(b);
+                body_effs.retain(|e| e.trait_id != BUILTIN_FAIL_TRAIT.0);
+                out.extend(body_effs);
             }
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::Index {
@@ -167,10 +185,63 @@ impl<'a> GlobalCtx<'a> {
                     out.extend(self.collect_effects_in_expr(f));
                 }
             }
-            HirExprKind::MethodCall { receiver, args, .. } => {
+            HirExprKind::MethodCall {
+                from_mod,
+                receiver,
+                method,
+                args,
+            } => {
                 out.extend(self.collect_effects_in_expr(receiver));
                 for a in args {
                     out.extend(self.collect_effects_in_expr(a));
+                }
+                // UFCS で解決されうる自由関数の効果（+ 高階コールバック残余効果）も保守的に収集する
+                if let Some(cands) = self.visible_fns.get(&(*from_mod, method.clone()))
+                    && cands.len() == 1
+                {
+                    let fid = cands[0];
+                    if let Some(effs) = self.non_generic_effects.get(&fid) {
+                        out.extend(effs.iter().cloned());
+                    } else if let Some(hfn) = self.fns_hir.get(&fid)
+                        && let Some(reqs) = &hfn.effects
+                    {
+                        for r in reqs {
+                            if let HirEffectItem::Trait { trait_id, .. } = r.item {
+                                out.insert(EffectInst {
+                                    trait_id: trait_id.0,
+                                    type_args: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                    if let Some(hfn) = self.fns_hir.get(&fid)
+                        && !hfn.effect_params.is_empty()
+                    {
+                        for (a, p) in args.iter().zip(hfn.params.iter().skip(1)) {
+                            let mut consumed = HashSet::new();
+                            let mut forwards_residual = false;
+                            if let HirTypeKind::Fn {
+                                effects: p_reqs, ..
+                            } = &p.ty.kind
+                            {
+                                for r in p_reqs {
+                                    match &r.item {
+                                        HirEffectItem::Trait { trait_id, .. } => {
+                                            consumed.insert(trait_id.0);
+                                        }
+                                        HirEffectItem::Param(_) => forwards_residual = true,
+                                    }
+                                }
+                            }
+                            if forwards_residual {
+                                for eff in self.collect_callable_arg_effects(a) {
+                                    if !consumed.contains(&eff.trait_id) {
+                                        out.insert(eff);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             HirExprKind::CallFn { callee, args, .. } => {
@@ -260,9 +331,8 @@ impl<'a> GlobalCtx<'a> {
             }
             HirExprKind::With { provisions, body } => {
                 for p in provisions {
-                    out.extend(self.collect_effects_in_expr(&p.handler));
-                    if let HirExprKind::Lambda { body: lbody, .. } = &p.handler.kind {
-                        out.extend(self.collect_effects_in_block(lbody));
+                    for arm in &p.arms {
+                        out.extend(self.collect_effects_in_block(&arm.body));
                     }
                 }
                 let mut body_effs = self.collect_effects_in_block(body);
@@ -305,8 +375,14 @@ pub fn collect_mutated_locals_expr(e: &HirExpr, out: &mut HashSet<HirLocalId>) {
     match &e.kind {
         HirExprKind::Unary { expr: x, .. }
         | HirExprKind::Field { base: x, .. }
-        | HirExprKind::Try(x)
         | HirExprKind::Exit(x) => collect_mutated_locals_expr(x, out),
+        HirExprKind::Propagate { expr: x, err_map } => {
+            collect_mutated_locals_expr(x, out);
+            if let Some(m) = err_map {
+                out.extend(collect_mutated_locals_block(&m.body));
+            }
+        }
+        HirExprKind::TryBlock(b) => out.extend(collect_mutated_locals_block(b)),
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::Index {
             base: lhs,
@@ -361,7 +437,9 @@ pub fn collect_mutated_locals_expr(e: &HirExpr, out: &mut HashSet<HirLocalId>) {
         HirExprKind::Block(b) => out.extend(collect_mutated_locals_block(b)),
         HirExprKind::With { provisions, body } => {
             for p in provisions {
-                collect_mutated_locals_expr(&p.handler, out);
+                for arm in &p.arms {
+                    out.extend(collect_mutated_locals_block(&arm.body));
+                }
             }
             out.extend(collect_mutated_locals_block(body));
         }
@@ -447,8 +525,23 @@ fn visit_free_expr(e: &HirExpr, bound: &mut HashSet<HirLocalId>, free: &mut Vec<
         }
         HirExprKind::Unary { expr: x, .. }
         | HirExprKind::Field { base: x, .. }
-        | HirExprKind::Try(x)
         | HirExprKind::Exit(x) => visit_free_expr(x, bound, free),
+        HirExprKind::Propagate { expr: x, err_map } => {
+            visit_free_expr(x, bound, free);
+            if let Some(m) = err_map {
+                let mut added = None;
+                if let Some((bid, _)) = m.binder
+                    && bound.insert(bid)
+                {
+                    added = Some(bid);
+                }
+                visit_free_block(&m.body, bound, free);
+                if let Some(bid) = added {
+                    bound.remove(&bid);
+                }
+            }
+        }
+        HirExprKind::TryBlock(b) => visit_free_block(b, bound, free),
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::Index {
             base: lhs,
@@ -520,7 +613,18 @@ fn visit_free_expr(e: &HirExpr, bound: &mut HashSet<HirLocalId>, free: &mut Vec<
         HirExprKind::Block(b) => visit_free_block(b, bound, free),
         HirExprKind::With { provisions, body } => {
             for p in provisions {
-                visit_free_expr(&p.handler, bound, free);
+                for arm in &p.arms {
+                    let mut added = Vec::new();
+                    for param in &arm.params {
+                        if bound.insert(param.id) {
+                            added.push(param.id);
+                        }
+                    }
+                    visit_free_block(&arm.body, bound, free);
+                    for id in added {
+                        bound.remove(&id);
+                    }
+                }
             }
             visit_free_block(body, bound, free);
         }

@@ -153,10 +153,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             HirStmt::Assign {
                 target,
+                name,
                 value,
                 span,
-                ..
             } => {
+                if self.outer_mutable_locals.contains(target) {
+                    return self.g.err(
+                        format!(
+                            "無名関数（クロージャ）内から外側の let mut 変数 {name} は書き換えられません（共有状態の更新には Ref::new(...) と .get() / .set() を使ってください）"
+                        ),
+                        *span,
+                    );
+                }
                 let entry = self
                     .locals
                     .get(target)

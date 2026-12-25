@@ -169,9 +169,10 @@ const $ROOT_OPS = {
   "Fs::read_text": (path) => {
     try {
       const fs = process.getBuiltinModule("node:fs");
-      return fs.readFileSync(path === "-" ? 0 : path, "utf8");
+      const text = fs.readFileSync(path === "-" ? 0 : path, "utf8");
+      return { $t: 0, f: [text] };
     } catch (e) {
-      $fail("ファイルを読めません (" + path + "): " + (e && e.message ? e.message : String(e)), 0);
+      return { $t: 1, f: ["ファイルを読めません (" + path + "): " + (e && e.message ? e.message : String(e))] };
     }
   },
   "Fs::write_text": (path, text) => {
@@ -181,8 +182,9 @@ const $ROOT_OPS = {
       const dir = nodePath.dirname(path);
       if (dir && dir !== "." && dir !== path) fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path, text, "utf8");
+      return { $t: 0, f: [undefined] };
     } catch (e) {
-      $fail("ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e)), 0);
+      return { $t: 1, f: ["ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e))] };
     }
   },
   "Fs::write_bytes": (path, bytes) => {
@@ -194,13 +196,15 @@ const $ROOT_OPS = {
       const u8 = new Uint8Array(bytes.length);
       for (let i = 0; i < bytes.length; i++) {
         const n = Number(bytes[i]);
-        if (!Number.isInteger(n) || n < 0 || n > 255) $fail("バイト値が 0..=255 の範囲外です", 0);
+        if (!Number.isInteger(n) || n < 0 || n > 255) {
+          return { $t: 1, f: ["バイト値が 0..=255 の範囲外です"] };
+        }
         u8[i] = n;
       }
       fs.writeFileSync(path, u8);
+      return { $t: 0, f: [undefined] };
     } catch (e) {
-      if (e instanceof $RuntimeError) throw e;
-      $fail("ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e)), 0);
+      return { $t: 1, f: ["ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e))] };
     }
   },
 };

@@ -29,7 +29,7 @@ macro add_circle ('add_circle' '(' s:Expr ',' y:Expr ')') -> Expr {
 
 // 無名関数の引数
 macro add_fn ('add_fn' '(' x:Expr ')') -> Expr {
-    quote { { let g = fn(total: int) -> int { total + $x }
+    quote { { let g = { total: int -> total + $x }
         g(1) } }
 }
 

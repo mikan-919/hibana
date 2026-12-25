@@ -1,7 +1,7 @@
 enum Step { Skip, Stop, Keep(int) }
 
-trait Reporter {
-    fn report(self, n: int)
+capability Reporter {
+    fn report(n: int) with Console
 }
 
 fn main() {
@@ -30,16 +30,16 @@ fn main() {
         put(91)
     }
 
-    with Reporter(fn(n) { put(n) }) {
+    with Reporter { report(n) -> put(n) } in {
         for n in 0..3 {
-            with Reporter(fn(n) { put(n + 100) }) {
+            with Reporter { report(n) -> put(n + 100) } in {
                 if n == 0 { continue }
                 if n == 2 { break }
-                report(n)
+                Reporter::report(n)
             }
-            report(n)
+            Reporter::report(n)
         }
-        report(9)
+        Reporter::report(9)
     }
 
     let mut limit = 3

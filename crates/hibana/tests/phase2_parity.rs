@@ -441,7 +441,7 @@ fn bound_check(limit: int, x: int) -> Result<int[n -> n > limit], String> {
 
 fn risky(n: int) -> int with Fail<String> {
     if n < 0 {
-        fail('negative')
+        Fail::fail('negative')
     }
     n * 10
 }
@@ -457,8 +457,8 @@ fn main() {
     put(require_pos_double(6))
     put(match require_pos_double(0) { Ok(_) -> 'ok', Err(_) -> 'err' })
 
-    put(try(fn() { risky(4) }))
-    put(try(fn() { risky(-1) }))
+    put(try { risky(4) })
+    put(try { risky(-1) })
     put(Some(77).unwrap())
     put(unwrap_or(None, 99))
 
@@ -549,11 +549,11 @@ trait Internal { fn value(self) -> int }
 pub type Count = int[n -> n >= 0]
 pub struct Point { value: Count }
 pub enum Choice { Chosen(value: int), EmptyChoice }
-pub trait Log {
-    fn log(self, message: String) with {}
+pub capability Log {
+    fn log(message: String) with {}
 }
 
-fn leaf_log() { log('from-dep') }
+fn leaf_log() { Log::log('from-dep') }
 pub fn exported_with_log() with Log { leaf_log() }
 
 pub fn answer() -> Count with {} {
@@ -570,7 +570,7 @@ fn main() {
     put(p.value)
     put(dep::Chosen(3))
     put(EmptyChoice)
-    with dep::Log(fn(msg) { put('[LOG] ' + msg) }) {
+    with dep::Log { log(msg) -> put('[LOG] ' + msg) } in {
         dep::exported_with_log()
     }
 }
@@ -633,10 +633,11 @@ fn main() {
         );
     }
 
-    // 4. `pub fn` / `pub trait` の `with` 省略エラーと、非公開効果推論が `with {}` 境界で止まることの検証
+    // 4. `pub fn` / `pub trait` / `pub capability` の `with` 省略エラーと、非公開効果推論が `with {}` 境界で止まることの検証
     for missing_with in [
         "pub fn f() -> int { 1 }",
         "pub trait Bad { fn act(self) -> int }",
+        "pub capability BadCap { fn act() -> int }",
     ] {
         let err = hibana::compile_to_core(missing_with).unwrap_err();
         assert!(
@@ -646,8 +647,8 @@ fn main() {
     }
 
     let leaky_dep = r#"
-pub trait Log { fn log(self, m: String) with {} }
-fn leaf() { log('x') }
+pub capability Log { fn log(m: String) with {} }
+fn leaf() { Log::log('x') }
 pub fn exported() with {} { leaf() }
 "#;
     let ws_leak = TempWorkspace::new("leaky", &[("dep.hb", leaky_dep)]);

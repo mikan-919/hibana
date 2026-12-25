@@ -4,17 +4,19 @@
 //! - `stmt.rs`: ブロック・文・`for .. in` 脱糖
 //! - `expr.rs`: 式・パス解決・組み込み関数（`Ref<T>`, 文字列, `std::math`）・埋め込み文字列脱糖
 
+mod call;
 mod collect;
 mod decl;
 mod expr;
+mod pub_check;
 mod stmt;
 mod ty_pat;
 
 use crate::loader::LoadedModule;
 use crate::{
-    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, ENTRY_MODULE, EffectParamId, HirEnumId, HirFnId,
-    HirLocalId, HirPat, HirPatKind, HirProgram, HirStructId, HirType, HirTypeAlias, HirTypeKind,
-    HirWithReq, ModuleId, TraitId, TypeAliasId, TypeParamId,
+    BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, ENTRY_MODULE, EffectParamId,
+    HirEnumId, HirFnId, HirLocalId, HirPat, HirPatKind, HirProgram, HirStructId, HirType,
+    HirTypeAlias, HirTypeKind, ModuleId, TraitId, TypeAliasId, TypeParamId,
 };
 use hibana_span::{Error, R, SourceFile, Span};
 use hibana_syntax::lexer::SyntaxContext;
@@ -106,6 +108,7 @@ pub(crate) struct LowerCtx {
     pub(crate) struct_fields_meta: HashMap<HirStructId, (String, bool /* is_tuple */, Vec<String>)>,
     pub(crate) enum_variants_meta: HashMap<HirEnumId, (String, Vec<(String, usize)>)>,
     pub(crate) trait_methods: HashMap<TraitId, Vec<String>>,
+    pub(crate) trait_is_cap: HashMap<TraitId, bool>,
     pub(crate) trait_visibility: HashMap<TraitId, (ModuleId, bool /* is_pub */)>,
     pub(crate) struct_visibility: HashMap<HirStructId, (ModuleId, bool)>,
     pub(crate) enum_visibility: HashMap<HirEnumId, (ModuleId, bool)>,
@@ -131,18 +134,25 @@ pub(crate) struct LowerCtx {
     pub(crate) next_fn_id: u32,
     /// 衛生マーク `(変数名, mark)` ごとに分離されたローカル変数スコープ。
     pub(crate) scopes: Vec<HashMap<(String, u32), (HirLocalId, bool /* mutable */)>>,
-    pub(crate) named_reqs: Vec<HashMap<(String, u32), TraitId>>,
-    pub(crate) unnamed_reqs: Vec<Vec<TraitId>>,
 }
 
 impl LowerCtx {
     fn new(sources: Vec<SourceFile>, std_mod_id: ModuleId, modules: &[LoadedModule]) -> Self {
         let mut trait_methods = HashMap::new();
         trait_methods.insert(BUILTIN_CONSOLE_TRAIT, vec!["println".into()]);
-        trait_methods.insert(BUILTIN_ASYNC_TRAIT, Vec::new());
+        trait_methods.insert(
+            BUILTIN_ASYNC_TRAIT,
+            vec!["sleep_ms".into(), "yield_now".into()],
+        );
+        trait_methods.insert(BUILTIN_FAIL_TRAIT, vec!["fail".into()]);
+        let mut trait_is_cap = HashMap::new();
+        trait_is_cap.insert(BUILTIN_CONSOLE_TRAIT, true);
+        trait_is_cap.insert(BUILTIN_ASYNC_TRAIT, true);
+        trait_is_cap.insert(BUILTIN_FAIL_TRAIT, true);
         let mut trait_visibility = HashMap::new();
         trait_visibility.insert(BUILTIN_CONSOLE_TRAIT, (ENTRY_MODULE, true));
         trait_visibility.insert(BUILTIN_ASYNC_TRAIT, (ENTRY_MODULE, true));
+        trait_visibility.insert(BUILTIN_FAIL_TRAIT, (ENTRY_MODULE, true));
         let mut mod_prefixes = HashMap::new();
         let mut builtin_lib_mods = HashSet::new();
         for m in modules {
@@ -161,6 +171,7 @@ impl LowerCtx {
             struct_fields_meta: HashMap::new(),
             enum_variants_meta: HashMap::new(),
             trait_methods,
+            trait_is_cap,
             trait_visibility,
             struct_visibility: HashMap::new(),
             enum_visibility: HashMap::new(),
@@ -182,8 +193,6 @@ impl LowerCtx {
             next_effect_param: 0,
             next_fn_id: 0,
             scopes: vec![HashMap::new()],
-            named_reqs: vec![HashMap::new()],
-            unnamed_reqs: vec![Vec::new()],
         }
     }
 
@@ -254,14 +263,6 @@ impl LowerCtx {
     ) -> Option<(HirLocalId, bool)> {
         let key = (name.to_string(), ctx.mark);
         self.scopes.iter().rev().find_map(|s| s.get(&key).copied())
-    }
-
-    pub(crate) fn lookup_named_req(&self, name: &str, ctx: SyntaxContext) -> Option<TraitId> {
-        let key = (name.to_string(), ctx.mark);
-        self.named_reqs
-            .iter()
-            .rev()
-            .find_map(|m| m.get(&key).copied())
     }
 
     pub(crate) fn resolve_qualified_mod_from(
@@ -343,6 +344,9 @@ impl LowerCtx {
         }
         if module.is_none() && name == "Async" {
             return Ok((BUILTIN_ASYNC_TRAIT, 0));
+        }
+        if module.is_none() && name == "Fail" {
+            return Ok((BUILTIN_FAIL_TRAIT, 1));
         }
         if let Some(mname) = module {
             let target_id = self.resolve_qualified_mod_from(from_mod, mname, span)?;
@@ -492,30 +496,6 @@ pub(crate) fn push_unique<K: Eq + std::hash::Hash, V: PartialEq>(
     if !list.contains(&v) {
         list.push(v);
     }
-}
-
-pub(crate) fn split_req_maps(
-    effects: &Option<Vec<HirWithReq>>,
-    raw_reqs: Option<&[hibana_syntax::WithReq]>,
-) -> (HashMap<(String, u32), TraitId>, Vec<TraitId>) {
-    let mut named_map = HashMap::new();
-    let mut unnamed_vec = Vec::new();
-    if let Some(es) = effects {
-        for (idx, req) in es.iter().enumerate() {
-            if let crate::HirEffectItem::Trait { trait_id, .. } = req.item {
-                if let Some(a) = &req.alias {
-                    let mark = raw_reqs
-                        .and_then(|rs| rs.get(idx))
-                        .and_then(|r| r.alias.as_ref().map(|(_, ctx)| ctx.mark))
-                        .unwrap_or(0);
-                    named_map.insert((a.clone(), mark), trait_id);
-                } else {
-                    unnamed_vec.push(trait_id);
-                }
-            }
-        }
-    }
-    (named_map, unnamed_vec)
 }
 
 pub(crate) fn split_path_mod_and_name<'a>(

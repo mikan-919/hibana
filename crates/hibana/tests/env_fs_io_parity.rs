@@ -25,19 +25,19 @@ fn env_args_and_fs_text_io_three_backend_parity() {
     let bin = env!("CARGO_BIN_EXE_hibana");
     let dir = make_temp_dir("parity");
     let cli_src = r#"
-use std::env
-use std::fs
+use std::env -> { Env }
+use std::fs -> { Fs }
 
 fn main() {
-    let args = env::args()
+    let args = Env::args()
     put(args)
-    if len(args) >= 2 {
+    if args.len() >= 2 {
         let in_path = args[0]
         let out_path = args[1]
-        let content = fs::read_text(in_path)
-        let summary = `len={len(content)}:{content}`
-        fs::write_text(out_path, summary)
-        put(fs::read_text(out_path))
+        let content = Fs::read_text(in_path)?
+        let summary = `len={content.len()}:{content}`
+        Fs::write_text(out_path, summary)?
+        put(Fs::read_text(out_path)?)
     }
 }
 "#;

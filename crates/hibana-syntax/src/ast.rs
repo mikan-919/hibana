@@ -28,8 +28,8 @@ pub enum UseSelection {
 pub enum GenericKind {
     /// `<T>` または `<T: Type>`（トレイト制約 `<T: Eq + Ord>` 付き）。
     Type { bounds: Vec<TraitBound> },
-    /// `<R: Effect>`（要求の多相）。
-    Effect,
+    /// `<R: Capability>`（要求の多相）。
+    Capability,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +54,7 @@ pub enum Item {
     Struct(StructDecl),
     Enum(EnumDecl),
     Trait(TraitDecl),
+    Capability(CapabilityDecl),
     Impl(ImplDecl),
     Fn(FnDecl),
     Extern(ExternBlockDecl),
@@ -189,6 +190,24 @@ pub struct TraitMethodDecl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CapabilityDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub ops: Vec<CapabilityOpDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapabilityOpDecl {
+    pub name: String,
+    pub params: Vec<(String, TypeExpr)>,
+    pub ret: Option<TypeExpr>,
+    pub effects: Option<Vec<WithReq>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImplDecl {
     pub generics: Vec<GenericParam>,
     pub trait_module: Option<String>,
@@ -217,7 +236,6 @@ pub struct WithReq {
     pub module: Option<String>,
     pub trait_name: String,
     pub type_args: Vec<TypeExpr>,
-    pub alias: Option<(String, SyntaxContext)>,
     pub ctx: SyntaxContext,
     pub span: Span,
 }
@@ -387,11 +405,20 @@ pub enum BinaryOp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct WithOpArm {
+    pub op_name: String,
+    pub params: Vec<(String, SyntaxContext, Option<TypeExpr>)>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct WithProvision {
     pub module: Option<String>,
-    pub trait_name: String,
+    pub cap_name: String,
+    pub type_args: Vec<TypeExpr>,
     pub ctx: SyntaxContext,
-    pub handler: Expr,
+    pub arms: Vec<WithOpArm>,
     pub span: Span,
 }
 
@@ -446,8 +473,13 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
-    /// `expr?`
-    Try(Box<Expr>),
+    /// `expr?` または `expr ? { pat -> mapped_err }` / `expr ? { -> mapped_err }`
+    Propagate {
+        expr: Box<Expr>,
+        err_map: Option<PropagateMap>,
+    },
+    /// `try { body }`
+    TryBlock(Block),
     Array(Vec<Expr>),
     Index {
         base: Box<Expr>,
@@ -493,6 +525,14 @@ pub enum ExprKind {
     Exit(Box<Expr>),
     /// `quote { ... }`（マクロ本体内でのみ有効）。
     Quote(Vec<QuoteItem>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropagateMap {
+    /// `None`: `{ -> mapped }`（`Option` 用）、`Some((name, ctx))`: `{ e -> mapped }`（`_` も許容）。
+    pub binder: Option<(String, SyntaxContext)>,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

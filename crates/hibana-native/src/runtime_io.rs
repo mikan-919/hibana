@@ -1,7 +1,7 @@
 //! 純 Rust LIR で構築される ABI 非依存のホスト CLI / ファイル I/O ランタイム（`Env::args` / `Fs::*`）。
 
 use crate::layout::RodataPool;
-use crate::lir::{Cond, GlobalSlot, LirFunc, LirInst, MemWidth, RegClass, VReg};
+use crate::lir::{Cond, GlobalSlot, LirFunc, MemWidth, RegClass, VReg};
 use crate::lir_build::LirBuilder;
 use crate::os_entry::RuntimeSyms;
 
@@ -20,6 +20,14 @@ fn alloc_empty_vec(b: &LirBuilder, syms: &RuntimeSyms) -> VReg {
     b.store(hdr, 8, zero, MemWidth::U64);
     b.store(hdr, 16, zero, MemWidth::U64);
     hdr
+}
+
+/// 16 バイトの `Result<T, E>` enum 値 `[tag: u64 @ +0][payload: u64 @ +8]` を割り当てて返す。
+fn alloc_result_enum(b: &LirBuilder, syms: &RuntimeSyms, tag: i64, payload: VReg) -> VReg {
+    let ptr = b.call_gpr(syms.rt_alloc, vec![b.iconst(16)]);
+    b.store(ptr, 0, b.iconst(tag), MemWidth::U64);
+    b.store(ptr, 8, payload, MemWidth::U64);
+    ptr
 }
 
 /// Hibana 文字列 `[len: u64][bytes...]` から NUL 終端 C 文字列バッファを確保して返す。
@@ -189,7 +197,7 @@ fn build_rt_fs_read_text(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
         Some(RegClass::Gpr),
     );
     let path_s = b.param(RegClass::Gpr);
-    let line = b.param(RegClass::Gpr);
+    let _line = b.param(RegClass::Gpr);
 
     // path == "-" なら stdin (fd/handle = 0, need_close = 0)
     let dash_s = b.rodata_addr(pool.str_minus);
@@ -264,12 +272,13 @@ fn build_rt_fs_read_text(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
 
     b.switch_to(ret_blk);
     let out_s = b.call_gpr(syms.rt_str_from_raw, vec![buf, len]);
-    b.ret(Some(out_s));
+    let ok_res = alloc_result_enum(&b, syms, 0, out_s);
+    b.ret(Some(ok_res));
 
     b.switch_to(fail_blk);
     let msg = b.rodata_addr(pool.msg_io_read);
-    b.call_void(syms.rt_fail, vec![msg, line]);
-    b.emit(LirInst::TrapUnreachable);
+    let err_res = alloc_result_enum(&b, syms, 1, msg);
+    b.ret(Some(err_res));
     b.finish()
 }
 
@@ -281,7 +290,7 @@ fn build_rt_fs_write_text(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
     );
     let path_s = b.param(RegClass::Gpr);
     let text_s = b.param(RegClass::Gpr);
-    let line = b.param(RegClass::Gpr);
+    let _line = b.param(RegClass::Gpr);
 
     let cstr = alloc_cstr_from_str(&b, syms, path_s);
     let fd = b.call_gpr(syms.os_open_write_trunc, vec![cstr]);
@@ -300,12 +309,13 @@ fn build_rt_fs_write_text(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
     b.jmp(ok_blk);
 
     b.switch_to(ok_blk);
-    b.ret(Some(b.iconst(0)));
+    let ok_res = alloc_result_enum(&b, syms, 0, b.iconst(0));
+    b.ret(Some(ok_res));
 
     b.switch_to(fail_blk);
     let msg = b.rodata_addr(pool.msg_io_write);
-    b.call_void(syms.rt_fail, vec![msg, line]);
-    b.emit(LirInst::TrapUnreachable);
+    let err_res = alloc_result_enum(&b, syms, 1, msg);
+    b.ret(Some(err_res));
     b.finish()
 }
 
@@ -318,7 +328,7 @@ fn build_rt_fs_write_bytes(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
     let path_s = b.param(RegClass::Gpr);
     let vec_p = b.param(RegClass::Gpr);
     let stride = b.param(RegClass::Gpr);
-    let line = b.param(RegClass::Gpr);
+    let _line = b.param(RegClass::Gpr);
 
     let blen = b.load(vec_p, 0, MemWidth::U64);
     let vdata = b.load(vec_p, 16, MemWidth::U64);
@@ -362,8 +372,8 @@ fn build_rt_fs_write_bytes(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
 
     b.switch_to(bad_byte_blk);
     let bmsg = b.rodata_addr(pool.msg_bad_byte);
-    b.call_void(syms.rt_fail, vec![bmsg, line]);
-    b.emit(LirInst::TrapUnreachable);
+    let berr_res = alloc_result_enum(&b, syms, 1, bmsg);
+    b.ret(Some(berr_res));
 
     b.switch_to(open_blk);
     let cstr = alloc_cstr_from_str(&b, syms, path_s);
@@ -378,11 +388,12 @@ fn build_rt_fs_write_bytes(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
     b.jmp(ok_blk);
 
     b.switch_to(ok_blk);
-    b.ret(Some(b.iconst(0)));
+    let ok_res = alloc_result_enum(&b, syms, 0, b.iconst(0));
+    b.ret(Some(ok_res));
 
     b.switch_to(fail_blk);
     let msg = b.rodata_addr(pool.msg_io_write);
-    b.call_void(syms.rt_fail, vec![msg, line]);
-    b.emit(LirInst::TrapUnreachable);
+    let err_res = alloc_result_enum(&b, syms, 1, msg);
+    b.ret(Some(err_res));
     b.finish()
 }

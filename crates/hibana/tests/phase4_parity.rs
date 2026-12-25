@@ -286,12 +286,12 @@ use std -> { map, fold, join }
 pub type Small = int[x -> -1000 <= x && x <= 1000]
 pub type SafeInt = int[x -> -9007199254740991 <= x && x <= 9007199254740991]
 
-trait RemoteKV {
-    fn load(self, key: String) -> int
+capability RemoteKV {
+    fn load(key: String) -> int
 }
 
-trait Tag {
-    fn current(self) -> String
+capability Tag {
+    fn current() -> String
 }
 
 // 非同期プログラム内に同居する純粋同期関数（JS では通常の同期関数のまま出力されること）
@@ -300,11 +300,11 @@ pub fn fast_dot(a: Small, b: Small, c: Small, d: Small) -> SafeInt with {} {
 }
 
 // 非同期キーワードや待機演算子を一切書かない色なしのケイパビリティ利用関数
-fn fetch_doubled(key: String) -> int with RemoteKV(kv) {
-    kv.load(key) * 2
+fn fetch_doubled(key: String) -> int with RemoteKV {
+    RemoteKV::load(key) * 2
 }
 
-fn check_positive(n: int) -> Result<int, String> with RemoteKV(kv) {
+fn check_positive(n: int) -> Result<int, String> with RemoteKV {
     let v = fetch_doubled('item')
     if n + v > 0 {
         Ok(n + v)
@@ -313,46 +313,48 @@ fn check_positive(n: int) -> Result<int, String> with RemoteKV(kv) {
     }
 }
 
-fn tagged_worker(delay_ms: int[x -> x >= 0]) -> String with Tag(t), Async {
-    sleep_ms(delay_ms)
-    let first = t.current()
-    yield_now()
-    let second = t.current()
+fn tagged_worker(delay_ms: int[x -> x >= 0]) -> String with Tag, Async {
+    Async::sleep_ms(delay_ms)
+    let first = Tag::current()
+    Async::yield_now()
+    let second = Tag::current()
     `{first}:{second}`
 }
 
 fn main() {
     // 1. 同一関数 `fetch_doubled` を同期ハンドラで実行
-    let sync_val = with RemoteKV(fn(k: String) -> int { len(k) * 10 }) {
+    let sync_val = with RemoteKV { load(k) -> k.len() * 10 } in {
         fetch_doubled('abc')
     }
     put(sync_val)
 
-    // 2. 同一関数 `fetch_doubled` / `check_positive` / `map` を非同期ハンドラ（sleep_ms + yield_now）で実行
-    let async_mapped = with RemoteKV(fn(k: String) -> int {
-        sleep_ms(3)
-        yield_now()
-        len(k) * 100
-    }) {
+    // 2. 同一関数 `fetch_doubled` / `check_positive` / `map` を非同期ハンドラ（Async::sleep_ms + Async::yield_now）で実行
+    let async_mapped = with RemoteKV {
+        load(k) -> {
+            Async::sleep_ms(3)
+            Async::yield_now()
+            k.len() * 100
+        }
+    } in {
         let base = match check_positive(5) {
             Ok(v) -> v,
             Err(_) -> 0,
         }
-        let xs = map(['a', 'bb', 'ccc'], fn(s: String) -> int { fetch_doubled(s) })
-        fold(xs, base, fn(acc: int, x: int) -> int { acc + x })
+        let xs = ['a', 'bb', 'ccc'].map({ s: String -> fetch_doubled(s) })
+        xs.fold(base, { acc: int, x: int -> acc + x })
     }
     put(async_mapped)
 
     // 3. 並行 `all`: 遅いタスク A (16ms) と速いタスク B (1ms) が実時間で逆順完了しても、
     //    結果順序 [A, B] が保たれ、かつ動的 `with Tag` ハンドラが互いに一切混線しないこと
     let parallel_tags = all([
-        fn() -> String {
-            with Tag(fn() -> String { 'A' }) {
+        { ->
+            with Tag { current() -> 'A' } in {
                 tagged_worker(16)
             }
         },
-        fn() -> String {
-            with Tag(fn() -> String { 'B' }) {
+        { ->
+            with Tag { current() -> 'B' } in {
                 tagged_worker(1)
             }
         },
@@ -360,17 +362,19 @@ fn main() {
     put(parallel_tags)
 
     // 4. 異種戻り値型の並行 `join` + 非同期ケイパビリティ
-    let pair = with RemoteKV(fn(k: String) -> int {
-        sleep_ms(2)
-        len(k) * 7
-    }) {
+    let pair = with RemoteKV {
+        load(k) -> {
+            Async::sleep_ms(2)
+            k.len() * 7
+        }
+    } in {
         join(
-            fn() -> int {
-                sleep_ms(5)
+            { ->
+                Async::sleep_ms(5)
                 fetch_doubled('left')
             },
-            fn() -> String {
-                sleep_ms(1)
+            { ->
+                Async::sleep_ms(1)
                 let n = fetch_doubled('r')
                 `rhs={n}`
             },
@@ -379,13 +383,15 @@ fn main() {
     put(`{pair.first},{pair.second}`)
 
     // 5. 非同期ハンドラ内での `exit` 早期脱出
-    let aborted = with RemoteKV(fn(k: String) -> int {
-        sleep_ms(2)
-        if k == 'stop' {
-            exit 999
+    let aborted = with RemoteKV {
+        load(k) -> {
+            Async::sleep_ms(2)
+            if k == 'stop' {
+                exit 999
+            }
+            1
         }
-        1
-    }) {
+    } in {
         let a = fetch_doubled('go')
         let b = fetch_doubled('stop')
         a + b
@@ -444,10 +450,10 @@ fn main() {
     assert_eq!(ev.stdout, expected);
     assert_eq!(node_stdout, expected);
 
-    // 純粋関数 (`with {}`) から `sleep_ms` を呼んだ場合は静的に効果検査で拒否されること
+    // 純粋関数 (`with {}`) から `Async::sleep_ms` を呼んだ場合は静的に効果検査で拒否されること
     let bad_pure_async = r#"
 pub fn illegal_sleep() -> int with {} {
-    sleep_ms(1)
+    Async::sleep_ms(1)
     0
 }
 fn main() { put(illegal_sleep()) }
@@ -492,8 +498,8 @@ pub fn pure_caller(x: Small) -> SafeInt with {} {
 
 fn main() {
     let bytes = all([
-        fn() -> Byte { fetch_byte('alpha', 8) },
-        fn() -> Byte { fetch_byte('beta', 1) },
+        { -> fetch_byte('alpha', 8) },
+        { -> fetch_byte('beta', 1) },
     ])
     let first: Byte = bytes[0]
     let second: Byte = bytes[1]

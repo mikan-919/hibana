@@ -1,28 +1,32 @@
 # hibana
 
-hibana は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数ソルバでコンパイル時に証明し、物理表現へアンボクシングします）、`with` による要求と提供（代数的効果と色なし非同期）、単相化ジェネリクス、トレイト、衛生構文拡張マクロ（`syntax` / `macro`）を備えます。
+hibana（v0.3）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数ソルバでコンパイル時に証明し、物理表現へアンボクシングします）、UFCS（統一関数呼び出し構文）、`trait` と分離された `capability`（`with ... in` による代数的効果と色なし非同期）、クロージャを貫通する `?` / `? { ... }` / `try { ... }` エラー処理、単相化ジェネリクス、衛生構文拡張マクロ（`syntax` / `macro`）を備えます。
 
 単一の型付き中間表現（`Typed Core IR`）から、インタプリタ・JavaScript（ESM）・WebAssembly・x86-64 ネイティブ実行ファイル（外部リンカ不要の Linux 静的 ELF64 および Windows PE32+ `.exe`）の 4 系統すべてへ同一の意味論で出力します。
 
 ```
-pub type Pos = int[x -> x > 0]
+use std -> *
+
 pub type Byte = int[x -> 0 <= x && x <= 255]
 
-// 添字 v[i] は 0 <= i && i < len(v) の証明が要る
+// 添字 v[i] は 0 <= i && i < v.len() の証明が要る
 // Byte 区間証明により JS では Uint8Array、Native/WASM では即値アンボクシングされる
-fn sum(v: Vec<Byte>) -> int {
+fn sum_bytes(v: Vec<Byte>) -> int {
     let mut s = 0
-    let mut i: int[x -> x >= 0] = 0
-    while i < len(v) {
+    for i in 0..v.len() {
         s = s + v[i]
-        i = i + 1
     }
     s
 }
 
+fn parse_bytes(items: Vec<String>) -> Result<Vec<Byte>, String> {
+    // `?` は Fail<String> として map のブレースラムダを貫通し Result へ自動捕捉される
+    Ok(items.map({ raw -> refine<Byte>(raw.trim().parse_int()?)? }))
+}
+
 fn main() {
-    let v: Vec<Byte> = [3, 1, 4]
-    put(sum(v))
+    let v = ['3', ' 1 ', '4'].parse_bytes()?
+    v.sum_bytes().put()
 }
 ```
 

@@ -7,13 +7,8 @@ use crate::smt::{SymTerm, SymVar};
 use crate::ty::{
     EffectInst, SubstEnv, Ty, apply_sym_subst_to_ty, collect_type_facts, join_int_rep,
 };
-use hibana_core::{
-    Block, CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, IntRep, OverflowMode, PhysicalRep, Stmt,
-    TagArm,
-};
-use hibana_hir::{
-    BinaryOp, HirEffectItem, HirExpr, HirFnId, HirType, HirTypeKind, TraitId, TypeParamId,
-};
+use hibana_core::{CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, IntRep, OverflowMode, PhysicalRep};
+use hibana_hir::{BinaryOp, HirEffectItem, HirExpr, HirFnId, HirType, HirTypeKind, TypeParamId};
 use hibana_span::{R, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -151,7 +146,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
         let sig = self.g.ensure_mono_fn(callee, &targs, &eargs, span)?;
         for eff in &sig.effects {
-            self.require_effect(TraitId(eff.trait_id), None, span)?;
+            self.require_effect_inst(eff, span)?;
         }
 
         let mut core_args = Vec::with_capacity(args.len());
@@ -218,185 +213,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
         }
-    }
-
-    /// `expr?` の型検査と `SwitchTag` + `Return` への展開（`Option<T>` と `Result<T, E>` に対応）。
-    pub(crate) fn check_try_expr(&mut self, inner: &HirExpr, span: Span) -> R<CheckedExpr> {
-        let c_inner = self.check_expr(inner, None)?;
-        let Ty::Enum(eid, targs) = c_inner.ty.unrefine().clone() else {
-            return self.g.err(
-                "'?' 演算子は Result<T, E> または Option<T> にのみ使えます",
-                span,
-            );
-        };
-        let fn_ret_ty = self.ret_ty.clone();
-        let fn_ret_rep = self.ret_rep.clone();
-
-        if eid == self.g.hir.option_enum {
-            let Ty::Enum(ret_eid, _) = fn_ret_ty.unrefine() else {
-                return self.g.err(
-                    "Option に '?' を使う関数の戻り値型は Option<...> が必要です",
-                    span,
-                );
-            };
-            if *ret_eid != self.g.hir.option_enum {
-                return self.g.err(
-                    "Option に '?' を使う関数の戻り値型は Option<...> が必要です",
-                    span,
-                );
-            }
-            let ok_ty = targs[0].clone();
-            let mono_in = self.g.ensure_mono_enum(eid, &targs)?;
-            let PhysicalRep::Enum(ret_enum_core_id) = fn_ret_rep.clone() else {
-                unreachable!()
-            };
-            let ok_rep = mono_in.variants[1].fields[0].2.clone();
-            let val_local = self.g.fresh_core_local();
-            let ret_none = Stmt::Return {
-                value: Some(Expr::new(
-                    ExprKind::EnumLit {
-                        enum_id: ret_enum_core_id,
-                        variant_index: 0,
-                        fields: Vec::new(),
-                    },
-                    fn_ret_rep,
-                    span,
-                )),
-                span,
-            };
-            let sw = Expr::new(
-                ExprKind::SwitchTag {
-                    scrutinee: Box::new(c_inner.core),
-                    enum_id: mono_in.core_id,
-                    arms: vec![
-                        TagArm {
-                            variant_index: 0,
-                            bindings: Vec::new(),
-                            body: Block {
-                                stmts: vec![ret_none],
-                                tail: None,
-                                rep: PhysicalRep::Never,
-                            },
-                        },
-                        TagArm {
-                            variant_index: 1,
-                            bindings: vec![(Some(val_local), ok_rep.clone())],
-                            body: Block {
-                                stmts: Vec::new(),
-                                tail: Some(Box::new(Expr::new(
-                                    ExprKind::Local(val_local),
-                                    ok_rep.clone(),
-                                    span,
-                                ))),
-                                rep: ok_rep.clone(),
-                            },
-                        },
-                    ],
-                    default: None,
-                },
-                ok_rep,
-                span,
-            );
-            let sym = self.g.fresh_opaque();
-            collect_type_facts(&ok_ty, &sym, &mut self.facts);
-            return Ok(CheckedExpr {
-                core: sw,
-                ty: ok_ty,
-                sym,
-            });
-        }
-
-        if eid == self.g.hir.result_enum {
-            let Ty::Enum(ret_eid, ret_targs) = fn_ret_ty.unrefine().clone() else {
-                return self.g.err(
-                    "Result に '?' を使う関数の戻り値型は Result<..., E> が必要です",
-                    span,
-                );
-            };
-            if ret_eid != self.g.hir.result_enum {
-                return self.g.err(
-                    "Result に '?' を使う関数の戻り値型は Result<..., E> が必要です",
-                    span,
-                );
-            }
-            let ok_ty = targs[0].clone();
-            let err_ty = targs[1].clone();
-            let ret_err_ty = ret_targs[1].clone();
-            let err_sym = self.g.fresh_opaque();
-            self.g
-                .verify_subtype(&self.facts, &err_ty, &err_sym, &ret_err_ty, span)?;
-
-            let mono_in = self.g.ensure_mono_enum(eid, &targs)?;
-            let mono_ret = self.g.ensure_mono_enum(ret_eid, &ret_targs)?;
-            let ok_rep = mono_in.variants[0].fields[0].2.clone();
-            let in_err_rep = mono_in.variants[1].fields[0].2.clone();
-            let ret_err_rep = mono_ret.variants[1].fields[0].2.clone();
-
-            let ok_local = self.g.fresh_core_local();
-            let err_local = self.g.fresh_core_local();
-            let casted_err = cast_expr_rep(
-                Expr::new(ExprKind::Local(err_local), in_err_rep.clone(), span),
-                &ret_err_rep,
-                span,
-            );
-            let ret_err = Stmt::Return {
-                value: Some(Expr::new(
-                    ExprKind::EnumLit {
-                        enum_id: mono_ret.core_id,
-                        variant_index: 1,
-                        fields: vec![casted_err],
-                    },
-                    fn_ret_rep,
-                    span,
-                )),
-                span,
-            };
-            let sw = Expr::new(
-                ExprKind::SwitchTag {
-                    scrutinee: Box::new(c_inner.core),
-                    enum_id: mono_in.core_id,
-                    arms: vec![
-                        TagArm {
-                            variant_index: 0,
-                            bindings: vec![(Some(ok_local), ok_rep.clone())],
-                            body: Block {
-                                stmts: Vec::new(),
-                                tail: Some(Box::new(Expr::new(
-                                    ExprKind::Local(ok_local),
-                                    ok_rep.clone(),
-                                    span,
-                                ))),
-                                rep: ok_rep.clone(),
-                            },
-                        },
-                        TagArm {
-                            variant_index: 1,
-                            bindings: vec![(Some(err_local), in_err_rep)],
-                            body: Block {
-                                stmts: vec![ret_err],
-                                tail: None,
-                                rep: PhysicalRep::Never,
-                            },
-                        },
-                    ],
-                    default: None,
-                },
-                ok_rep,
-                span,
-            );
-            let sym = self.g.fresh_opaque();
-            collect_type_facts(&ok_ty, &sym, &mut self.facts);
-            return Ok(CheckedExpr {
-                core: sw,
-                ty: ok_ty,
-                sym,
-            });
-        }
-
-        self.g.err(
-            "'?' 演算子は Result<T, E> または Option<T> にのみ使えます",
-            span,
-        )
     }
 
     pub(crate) fn check_binary(

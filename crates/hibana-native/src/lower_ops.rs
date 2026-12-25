@@ -215,9 +215,10 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 }
                 "Fs::write_text" if avs.len() == 2 => {
                     let ln = self.b.iconst(i64::from(line));
-                    let _ = self
+                    let r = self
                         .b
                         .call_gpr(self.m.syms.rt_fs_write_text, vec![avs[0], avs[1], ln]);
+                    self.b.mov(res, r);
                     self.b.jmp(done_blk);
                 }
                 "Fs::write_bytes" if avs.len() == 2 => {
@@ -227,10 +228,11 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                     };
                     let st_v = self.b.iconst(stride);
                     let ln = self.b.iconst(i64::from(line));
-                    let _ = self.b.call_gpr(
+                    let r = self.b.call_gpr(
                         self.m.syms.rt_fs_write_bytes,
                         vec![avs[0], avs[1], st_v, ln],
                     );
+                    self.b.mov(res, r);
                     self.b.jmp(done_blk);
                 }
                 _ => self.emit_trap_msg(self.m.pool.msg_unhandled_op, line),

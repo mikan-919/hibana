@@ -15,7 +15,7 @@ macro pair('pair' a:Ident b:Ident) {
 }
 
 macro describe('describe' n:Int) {
-    quote { 'n = ${int_of(n) * 2}, ok = ${true}, braces = <${ "}" }>' }
+    quote { 'n = ${int_of(n) * 2}, ok = ${true}, braces = <${ \'}\' }>' }
 }
 
 fn main() {

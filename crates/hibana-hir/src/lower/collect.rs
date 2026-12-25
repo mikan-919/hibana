@@ -12,7 +12,7 @@ impl LowerCtx {
         let mut next_alias = 0u32;
         let mut next_struct = 0u32;
         let mut next_enum = 0u32;
-        let mut next_trait = 2u32; // 0 is Console, 1 is Async
+        let mut next_trait = 3u32; // 0 is Console, 1 is Async, 2 is Fail<E>
         let mut next_fn = 0u32;
 
         for m in modules {
@@ -90,9 +90,9 @@ impl LowerCtx {
                         self.enum_variants_meta.insert(id, (d.name.clone(), vmeta));
                     }
                     Item::Trait(d) => {
-                        if d.name == "Console" || d.name == "Async" {
+                        if matches!(d.name.as_str(), "Console" | "Async" | "Fail") {
                             return self.err(
-                                format!("トレイト {} は組み込みで定義済みです", d.name),
+                                format!("{} は組み込みケイパビリティで定義済みです", d.name),
                                 d.span,
                             );
                         }
@@ -112,6 +112,7 @@ impl LowerCtx {
                         }
                         let tid = TraitId(next_trait);
                         next_trait += 1;
+                        self.trait_is_cap.insert(tid, false);
                         self.trait_visibility.insert(tid, (m.id, d.is_pub));
                         if m.id == self.std_mod_id {
                             match d.name.as_str() {
@@ -120,7 +121,40 @@ impl LowerCtx {
                                 "Display" => self.display_trait = Some(tid),
                                 _ => {}
                             }
-                        } else if m.is_builtin_lib {
+                        }
+                        exp.traits
+                            .insert(d.name.clone(), (tid, d.is_pub, d.generics.len()));
+                        self.trait_methods
+                            .insert(tid, d.methods.iter().map(|tm| tm.name.clone()).collect());
+                    }
+                    Item::Capability(d) => {
+                        if matches!(d.name.as_str(), "Console" | "Async" | "Fail") {
+                            return self.err(
+                                format!("ケイパビリティ {} は組み込みで定義済みです", d.name),
+                                d.span,
+                            );
+                        }
+                        if exp.traits.contains_key(&d.name) {
+                            return self.err(
+                                format!("ケイパビリティ {} が重複しています", d.name),
+                                d.span,
+                            );
+                        }
+                        if d.is_pub {
+                            for op in &d.ops {
+                                if op.effects.is_none() {
+                                    return self.err(
+                                        "公開ケイパビリティの操作には with を明示してください",
+                                        op.span,
+                                    );
+                                }
+                            }
+                        }
+                        let tid = TraitId(next_trait);
+                        next_trait += 1;
+                        self.trait_is_cap.insert(tid, true);
+                        self.trait_visibility.insert(tid, (m.id, d.is_pub));
+                        if m.is_builtin_lib {
                             if m.display_prefix == "build" && d.name == "Build" {
                                 self.build_trait = Some(tid);
                             } else if m.display_prefix == "fs" && d.name == "Fs" {
@@ -132,7 +166,7 @@ impl LowerCtx {
                         exp.traits
                             .insert(d.name.clone(), (tid, d.is_pub, d.generics.len()));
                         self.trait_methods
-                            .insert(tid, d.methods.iter().map(|tm| tm.name.clone()).collect());
+                            .insert(tid, d.ops.iter().map(|op| op.name.clone()).collect());
                     }
                     Item::Fn(d) => {
                         if d.is_pub && d.effects.is_none() {

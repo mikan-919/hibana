@@ -1,6 +1,7 @@
 //! 型検査・純 Rust 無限精度区間/LIA 証明・単相化・`match` 網羅性検査・`with` 効果解決・Typed Core IR 生成。
 
 mod builtin;
+mod builtin_ext;
 pub mod cache;
 mod call;
 mod closure;
@@ -17,7 +18,10 @@ mod stmt;
 #[cfg(test)]
 mod tests;
 mod traits;
+mod try_fail;
 mod ty;
+mod ufcs;
+mod with_handle;
 
 use hibana_core::{FnId, Program};
 use hibana_hir::{HirFnId, HirProgram};
