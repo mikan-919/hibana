@@ -391,6 +391,14 @@ fn emit_windows_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.add_imm32(Gpr::Rsp, 0x38);
     code.ret();
     code.patch_local_rel32(rf_fail);
+    // Windows 無名パイプの書き込み端クローズ時は ReadFile が FALSE かつ GetLastError() == ERROR_BROKEN_PIPE (109) を返すため EOF (0) として扱う
+    code.call_win_iat(WinImport::GetLastError);
+    code.cmp_imm32(Gpr::Rax, 109); // ERROR_BROKEN_PIPE
+    let rf_real_err = code.jcc_rel32_placeholder(Cc::Ne);
+    code.mov_imm64(Gpr::Rax, 0);
+    code.add_imm32(Gpr::Rsp, 0x38);
+    code.ret();
+    code.patch_local_rel32(rf_real_err);
     code.mov_imm64(Gpr::Rax, -1);
     code.add_imm32(Gpr::Rsp, 0x38);
     code.ret();

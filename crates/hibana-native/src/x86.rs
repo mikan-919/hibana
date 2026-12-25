@@ -53,7 +53,7 @@ impl Cc {
     }
 }
 
-/// Windows `KERNEL32.dll` IAT インポートスロット識別子（0..=7）。
+/// Windows `KERNEL32.dll` IAT インポートスロット識別子（0..=8）。
 #[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WinImport {
@@ -65,10 +65,11 @@ pub enum WinImport {
     GetCommandLineA = 5,
     CreateFileA = 6,
     CloseHandle = 7,
+    GetLastError = 8,
 }
 
 impl WinImport {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::GetStdHandle,
         Self::WriteFile,
         Self::ReadFile,
@@ -77,6 +78,7 @@ impl WinImport {
         Self::GetCommandLineA,
         Self::CreateFileA,
         Self::CloseHandle,
+        Self::GetLastError,
     ];
 
     pub fn name(self) -> &'static str {
@@ -89,6 +91,7 @@ impl WinImport {
             Self::GetCommandLineA => "GetCommandLineA",
             Self::CreateFileA => "CreateFileA",
             Self::CloseHandle => "CloseHandle",
+            Self::GetLastError => "GetLastError",
         }
     }
 
