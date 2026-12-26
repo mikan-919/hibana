@@ -2,6 +2,9 @@
 
 use crate::stdlib::{STD_BUILD_SOURCE, STD_ENV_SOURCE, STD_FS_SOURCE, STD_MATH_SOURCE, STD_SOURCE};
 use crate::stdlib_collections::STD_COLLECTIONS_SOURCE;
+use crate::stdlib_crypto::STD_CRYPTO_SOURCE;
+use crate::stdlib_http::STD_HTTP_SOURCE;
+use crate::stdlib_url::STD_URL_SOURCE;
 use crate::{ENTRY_MODULE, HirProgram, ModuleId};
 use hibana_span::{Error, R, SourceFile, SourceId, Span};
 use hibana_syntax::lexer::{Token, lex_text_apostrophes, lex_with_origin};
@@ -41,6 +44,9 @@ enum ModuleKey {
     StdFs,
     StdEnv,
     StdCollections,
+    StdCrypto,
+    StdUrl,
+    StdHttp,
     File(PathBuf),
 }
 
@@ -62,9 +68,25 @@ pub fn load_and_lower_ast(entry_ast: &Program, base_dir: Option<&Path>) -> R<Hir
 
 pub fn load_and_lower_str(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram> {
     let mut loader = ModuleLoader::new(base_dir);
-    loader.register_entry_src(entry_src)?;
+    loader.register_entry_src(entry_src, false)?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
+    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
+        loader.expand_all()?;
+    crate::lower::lower_modules(
+        sources,
+        modules,
+        std_mod_id,
+        std_collections_mod_id,
+        resolved_uses,
+    )
+}
+
+pub fn load_and_lower_builtin_runtime_str(entry_src: &str) -> R<HirProgram> {
+    let mut loader = ModuleLoader::new(None);
+    loader.register_entry_src(entry_src, true)?;
+    loader.load_builtins()?;
+    loader.discover_from(ENTRY_MODULE, None)?;
     let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
         loader.expand_all()?;
     crate::lower::lower_modules(
@@ -127,7 +149,7 @@ impl ModuleLoader {
         Ok((tokens, alt, uses, items))
     }
 
-    fn register_entry_src(&mut self, src: &str) -> R<()> {
+    fn register_entry_src(&mut self, src: &str, is_builtin_lib: bool) -> R<()> {
         let sid = SourceId(0);
         let mid = ENTRY_MODULE;
         self.sources.push(SourceFile {
@@ -139,7 +161,7 @@ impl ModuleLoader {
             id: mid,
             source_id: sid,
             display_prefix: String::new(),
-            is_builtin_lib: false,
+            is_builtin_lib,
             text: src.to_string(),
             tokens,
             alt_tokens,
@@ -277,6 +299,36 @@ impl ModuleLoader {
         }
         if path.len() == 2 && path[0] == "std" && path[1] == "collections" {
             return Ok((self.std_collections_mod_id, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "crypto" {
+            if let Some(&mid) = self.by_key.get(&ModuleKey::StdCrypto) {
+                return Ok((mid, None));
+            }
+            let mid = self.push_builtin(
+                "std/crypto.hb",
+                "crypto",
+                STD_CRYPTO_SOURCE,
+                ModuleKey::StdCrypto,
+            )?;
+            self.discover_from(mid, None)?;
+            return Ok((mid, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "url" {
+            if let Some(&mid) = self.by_key.get(&ModuleKey::StdUrl) {
+                return Ok((mid, None));
+            }
+            let mid = self.push_builtin("std/url.hb", "url", STD_URL_SOURCE, ModuleKey::StdUrl)?;
+            self.discover_from(mid, None)?;
+            return Ok((mid, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "http" {
+            if let Some(&mid) = self.by_key.get(&ModuleKey::StdHttp) {
+                return Ok((mid, None));
+            }
+            let mid =
+                self.push_builtin("std/http.hb", "http", STD_HTTP_SOURCE, ModuleKey::StdHttp)?;
+            self.discover_from(mid, None)?;
+            return Ok((mid, None));
         }
 
         let Some(base) = cur_dir.or(self.root_dir.as_deref()) else {

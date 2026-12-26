@@ -161,6 +161,8 @@ impl LowerCtx {
                                 self.fs_trait = Some(tid);
                             } else if m.display_prefix == "env" && d.name == "Env" {
                                 self.env_trait = Some(tid);
+                            } else if m.display_prefix == "http" && d.name == "Http" {
+                                self.http_trait = Some(tid);
                             }
                         }
                         exp.traits

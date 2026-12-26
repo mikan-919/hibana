@@ -436,6 +436,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 })
             }
             BuiltinCall::Extern(ext_id) => self.check_extern_builtin(*ext_id, args, span),
+            BuiltinCall::NativeSys(sys_op) => self.check_native_sys_builtin(*sys_op, args, span),
             other => self.check_str_math_builtin(other, args, span),
         }
     }

@@ -270,6 +270,9 @@ impl<'a> GlobalCtx<'a> {
         if self.hir.env_trait == Some(trait_id) {
             return EffectOpId::new(format!("Env::{method}"));
         }
+        if self.hir.http_trait == Some(trait_id) {
+            return EffectOpId::new(format!("Http::{method}"));
+        }
         if trait_id == BUILTIN_FAIL_TRAIT {
             let key = type_args
                 .first()

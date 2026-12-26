@@ -36,6 +36,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
 
         let mut subst = SubstEnv::default();
+        let mut expected_subst = SubstEnv::default();
         if !explicit_targs.is_empty() {
             if explicit_targs.len() != hfn.type_params.len() {
                 return self.g.err("関数の型引数数が一致しません", span);
@@ -45,7 +46,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 subst.types.insert(tp.id, r);
             }
         } else if let Some(exp) = expected {
-            let _ = self.g.match_hir_type_pattern(&hfn.ret, exp, &mut subst)?;
+            let _ = self
+                .g
+                .match_hir_type_pattern(&hfn.ret, exp, &mut expected_subst)?;
         }
 
         let mut checked_slots: Vec<Option<(CheckedExpr, Span)>> =
@@ -72,7 +75,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     continue;
                 }
 
-                let exp_param = self.try_partially_resolve_param_hint(&p.ty, &subst)?;
+                let mut hint_subst = subst.clone();
+                for (k, v) in &expected_subst.types {
+                    hint_subst.types.entry(*k).or_insert_with(|| v.clone());
+                }
+                let exp_param = self.try_partially_resolve_param_hint(&p.ty, &hint_subst)?;
                 let ca = self.check_expr(a, exp_param.as_ref())?;
                 let _ = self.g.match_hir_type_pattern(&p.ty, &ca.ty, &mut subst)?;
 
@@ -134,7 +141,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
         let mut targs = Vec::with_capacity(hfn.type_params.len());
         for tp in &hfn.type_params {
-            let t = subst.types.get(&tp.id).cloned().unwrap_or(Ty::Unit);
+            let t = subst
+                .types
+                .get(&tp.id)
+                .or_else(|| expected_subst.types.get(&tp.id))
+                .cloned()
+                .unwrap_or(Ty::Unit);
             targs.push(t);
         }
         let mut eargs = Vec::with_capacity(hfn.effect_params.len());

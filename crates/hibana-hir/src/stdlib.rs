@@ -72,6 +72,10 @@ pub struct Pair<A, B> {
     second: B,
 }
 
+pub fn Pair::new<A, B>(first: A, second: B) -> Pair<A, B> with {} {
+    Pair { first: first, second: second }
+}
+
 pub trait Eq {
     fn eq(self, other: Self) -> bool with {}
 }
@@ -540,4 +544,16 @@ pub fn join<A, B, R: Capability>(left: () -> A with R, right: () -> B with R) ->
         Pair { first: a, second: b }
     })
 }
+
+pub fn bit_and(a: int, b: int) -> int with {} { __int_bit_and(a, b) }
+pub fn bit_or(a: int, b: int) -> int with {} { __int_bit_or(a, b) }
+pub fn bit_xor(a: int, b: int) -> int with {} { __int_bit_xor(a, b) }
+pub fn bit_not(a: int) -> int with {} { __int_bit_not(a) }
+pub fn bit_shl(a: int, shift: int) -> int with {} { __int_bit_shl(a, shift) }
+pub fn bit_shr(a: int, shift: int) -> int with {} { __int_bit_shr(a, shift) }
+pub fn bit_sar(a: int, shift: int) -> int with {} { __int_bit_sar(a, shift) }
+pub fn wrapping_add(a: int, b: int) -> int with {} { __int_wrapping_add(a, b) }
+pub fn wrapping_sub(a: int, b: int) -> int with {} { __int_wrapping_sub(a, b) }
+pub fn wrapping_mul(a: int, b: int) -> int with {} { __int_wrapping_mul(a, b) }
+pub fn u8_mask(x: int) -> int[b -> 0 <= b && b <= 255] with {} { __u8_mask(x) }
 "#;

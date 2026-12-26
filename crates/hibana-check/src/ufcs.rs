@@ -238,6 +238,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "floor" => Some(BuiltinCall::FloatFloor),
             "ceil" => Some(BuiltinCall::FloatCeil),
             "round" => Some(BuiltinCall::FloatRound),
+            "bit_and" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::And)),
+            "bit_or" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::Or)),
+            "bit_xor" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::Xor)),
+            "bit_shl" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::Shl)),
+            "bit_shr" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::ShrU)),
+            "bit_sar" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::Sar)),
+            "wrapping_add" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::WrappingAdd)),
+            "wrapping_sub" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::WrappingSub)),
+            "wrapping_mul" => Some(BuiltinCall::IntBitBin(hibana_hir::HirBitOp::WrappingMul)),
+            "bit_not" => Some(BuiltinCall::IntBitNot),
+            "u8_mask" => Some(BuiltinCall::IntU8Mask),
             _ => None,
         };
         if let Some(b) = builtin_opt {

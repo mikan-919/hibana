@@ -2,8 +2,8 @@
 
 use super::{CtorRef, LowerCtx};
 use crate::{
-    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT, BuiltinCall, HirExpr,
-    HirExprKind, HirType,
+    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT, BuiltinCall, HirBitOp,
+    HirExpr, HirExprKind, HirNativeSysOp, HirType,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
@@ -428,6 +428,45 @@ impl LowerCtx {
                 "__parallel_join" => Some(BuiltinCall::ParallelJoin),
                 "__ref_get" => Some(BuiltinCall::RefRead),
                 "__ref_set" => Some(BuiltinCall::RefWrite),
+                "__int_bit_and" => Some(BuiltinCall::IntBitBin(HirBitOp::And)),
+                "__int_bit_or" => Some(BuiltinCall::IntBitBin(HirBitOp::Or)),
+                "__int_bit_xor" => Some(BuiltinCall::IntBitBin(HirBitOp::Xor)),
+                "__int_bit_shl" => Some(BuiltinCall::IntBitBin(HirBitOp::Shl)),
+                "__int_bit_shr" => Some(BuiltinCall::IntBitBin(HirBitOp::ShrU)),
+                "__int_bit_sar" => Some(BuiltinCall::IntBitBin(HirBitOp::Sar)),
+                "__int_wrapping_add" => Some(BuiltinCall::IntBitBin(HirBitOp::WrappingAdd)),
+                "__int_wrapping_sub" => Some(BuiltinCall::IntBitBin(HirBitOp::WrappingSub)),
+                "__int_wrapping_mul" => Some(BuiltinCall::IntBitBin(HirBitOp::WrappingMul)),
+                "__int_bit_not" => Some(BuiltinCall::IntBitNot),
+                "__u8_mask" => Some(BuiltinCall::IntU8Mask),
+                "__buf_u64_new" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU64New)),
+                "__buf_u64_get" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU64Get)),
+                "__buf_u64_set" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU64Set)),
+                "__buf_u8_new" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU8New)),
+                "__buf_u8_get" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU8Get)),
+                "__buf_u8_set" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU8Set)),
+                "__buf_u8_to_vec" => Some(BuiltinCall::NativeSys(HirNativeSysOp::BufU8ToVec)),
+                "__vec_u8_at" => Some(BuiltinCall::NativeSys(HirNativeSysOp::VecU8At)),
+                "__vec_u8_slice" => Some(BuiltinCall::NativeSys(HirNativeSysOp::VecU8Slice)),
+                "__vec_u8_concat" => Some(BuiltinCall::NativeSys(HirNativeSysOp::VecU8Concat)),
+                "__linux_getrandom" => Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxGetRandom)),
+                "__linux_unix_time" => Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxUnixTime)),
+                "__linux_read_file_opt" => {
+                    Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxReadFile))
+                }
+                "__linux_env_opt" => Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxEnvVar)),
+                "__linux_udp_exchange" => {
+                    Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxUdpQuery))
+                }
+                "__linux_tcp_connect" => {
+                    Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxTcpConnect))
+                }
+                "__linux_tcp_write_all" => {
+                    Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxTcpWrite))
+                }
+                "__linux_tcp_read" => Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxTcpRead)),
+                "__linux_tcp_close" => Some(BuiltinCall::NativeSys(HirNativeSysOp::LinuxTcpClose)),
+                "__win_http_raw" => Some(BuiltinCall::NativeSys(HirNativeSysOp::WinHttpRaw)),
                 _ => None,
             };
             if let Some(builtin) = internal_builtin {
@@ -452,6 +491,17 @@ impl LowerCtx {
                 | "join_str"
                 | "to_utf8_bytes"
                 | "from_utf8_bytes"
+                | "bit_and"
+                | "bit_or"
+                | "bit_xor"
+                | "bit_not"
+                | "bit_shl"
+                | "bit_shr"
+                | "bit_sar"
+                | "wrapping_add"
+                | "wrapping_sub"
+                | "wrapping_mul"
+                | "u8_mask"
         ) && let Some(&(fid, _)) = self.exports[&self.std_mod_id].fns.get(name)
         {
             return Ok(HirExpr {

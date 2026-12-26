@@ -5,9 +5,10 @@ use crate::refine::{cast_expr_rep, expr_to_block};
 use crate::smt::{SymTerm, SymVar};
 use crate::ty::{Ty, collect_type_facts};
 use hibana_core::{
-    Block, Expr, ExprKind, ExternFnDef, ExternFnId, Lit, LocalId, PhysicalRep, Stmt,
+    Block, CmpOp, Expr, ExprKind, ExternFnDef, ExternFnId, IntRep, Lit, LocalId, NativeSysOp,
+    PhysicalRep, Stmt,
 };
-use hibana_hir::{HirExpr, HirExternFnId, HirType};
+use hibana_hir::{HirExpr, HirExternFnId, HirNativeSysOp, HirType};
 use hibana_span::{R, Span};
 use std::collections::HashMap;
 
@@ -262,6 +263,375 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
             ),
             ty: Ty::Enum(res_enum_id, res_targs),
+            sym: self.g.fresh_opaque(),
+        })
+    }
+
+    fn make_byte_vec_ty_rep(&mut self) -> (Ty, PhysicalRep) {
+        let b = self.g.fresh_sym_var();
+        let byte_ty = Ty::Refine {
+            base: Box::new(Ty::Int),
+            binder: b,
+            pred: SymTerm::and(
+                SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), SymTerm::Var(b)),
+                SymTerm::cmp(CmpOp::Le, SymTerm::Var(b), SymTerm::Int(255)),
+            ),
+        };
+        (
+            Ty::Vec(Box::new(byte_ty)),
+            PhysicalRep::Vec(Box::new(PhysicalRep::Int(IntRep::UInt8))),
+        )
+    }
+
+    fn check_int64_arg(&mut self, arg: &HirExpr) -> R<Expr> {
+        let c = self.check_expr(arg, Some(&Ty::Int))?;
+        self.coerce_to(c, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), arg.span)
+    }
+
+    fn check_str_arg(&mut self, arg: &HirExpr) -> R<Expr> {
+        let c = self.check_expr(arg, Some(&Ty::Str))?;
+        self.coerce_to(c, &Ty::Str, &PhysicalRep::Str, arg.span)
+    }
+
+    fn check_byte_vec_arg(&mut self, arg: &HirExpr) -> R<Expr> {
+        let (vty, vrep) = self.make_byte_vec_ty_rep();
+        let c = self.check_expr(arg, Some(&vty))?;
+        self.coerce_to(c, &vty, &vrep, arg.span)
+    }
+
+    pub(crate) fn check_native_sys_builtin(
+        &mut self,
+        op: HirNativeSysOp,
+        args: &[HirExpr],
+        span: Span,
+    ) -> R<CheckedExpr> {
+        let (vb_ty, vb_rep) = self.make_byte_vec_ty_rep();
+        let i64_rep = PhysicalRep::Int(IntRep::Int64);
+        let (core_op, core_args, ret_ty, ret_rep, aux_enum_id) = match op {
+            HirNativeSysOp::BufU64New => {
+                if args.len() != 1 {
+                    return self.g.err("__buf_u64_new の引数は 1 個です", span);
+                }
+                (
+                    NativeSysOp::BufU64New,
+                    vec![self.check_int64_arg(&args[0])?],
+                    Ty::Int,
+                    i64_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::BufU64Get => {
+                if args.len() != 2 {
+                    return self.g.err("__buf_u64_get の引数は 2 個です", span);
+                }
+                (
+                    NativeSysOp::BufU64Get,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                    ],
+                    Ty::Int,
+                    i64_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::BufU64Set => {
+                if args.len() != 3 {
+                    return self.g.err("__buf_u64_set の引数は 3 個です", span);
+                }
+                (
+                    NativeSysOp::BufU64Set,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                        self.check_int64_arg(&args[2])?,
+                    ],
+                    Ty::Unit,
+                    PhysicalRep::Unit,
+                    None,
+                )
+            }
+            HirNativeSysOp::BufU8New => {
+                if args.len() != 1 {
+                    return self.g.err("__buf_u8_new の引数は 1 個です", span);
+                }
+                (
+                    NativeSysOp::BufU8New,
+                    vec![self.check_int64_arg(&args[0])?],
+                    Ty::Int,
+                    i64_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::BufU8Get => {
+                if args.len() != 2 {
+                    return self.g.err("__buf_u8_get の引数は 2 個です", span);
+                }
+                (
+                    NativeSysOp::BufU8Get,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                    ],
+                    Ty::Int,
+                    i64_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::BufU8Set => {
+                if args.len() != 3 {
+                    return self.g.err("__buf_u8_set の引数は 3 個です", span);
+                }
+                (
+                    NativeSysOp::BufU8Set,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                        self.check_int64_arg(&args[2])?,
+                    ],
+                    Ty::Unit,
+                    PhysicalRep::Unit,
+                    None,
+                )
+            }
+            HirNativeSysOp::BufU8ToVec => {
+                if args.len() != 2 {
+                    return self.g.err("__buf_u8_to_vec の引数は 2 個です", span);
+                }
+                (
+                    NativeSysOp::BufU8ToVec,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                    ],
+                    vb_ty,
+                    vb_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::VecU8At => {
+                if args.len() != 2 {
+                    return self.g.err("__vec_u8_at の引数は 2 個です", span);
+                }
+                (
+                    NativeSysOp::VecU8At,
+                    vec![
+                        self.check_byte_vec_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                    ],
+                    Ty::Int,
+                    i64_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::VecU8Slice => {
+                if args.len() != 3 {
+                    return self.g.err("__vec_u8_slice の引数は 3 個です", span);
+                }
+                (
+                    NativeSysOp::VecU8Slice,
+                    vec![
+                        self.check_byte_vec_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                        self.check_int64_arg(&args[2])?,
+                    ],
+                    vb_ty,
+                    vb_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::VecU8Concat => {
+                if args.len() != 2 {
+                    return self.g.err("__vec_u8_concat の引数は 2 個です", span);
+                }
+                (
+                    NativeSysOp::VecU8Concat,
+                    vec![
+                        self.check_byte_vec_arg(&args[0])?,
+                        self.check_byte_vec_arg(&args[1])?,
+                    ],
+                    vb_ty,
+                    vb_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::LinuxGetRandom => {
+                if args.len() != 1 {
+                    return self.g.err("__linux_getrandom の引数は 1 個です", span);
+                }
+                (
+                    NativeSysOp::LinuxGetRandom,
+                    vec![self.check_int64_arg(&args[0])?],
+                    vb_ty,
+                    vb_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::LinuxUnixTime => {
+                if !args.is_empty() {
+                    return self.g.err("__linux_unix_time の引数は 0 個です", span);
+                }
+                (
+                    NativeSysOp::LinuxUnixTime,
+                    Vec::new(),
+                    Ty::Int,
+                    i64_rep,
+                    None,
+                )
+            }
+            HirNativeSysOp::LinuxReadFile => {
+                if args.len() != 1 {
+                    return self.g.err("__linux_read_file_opt の引数は 1 個です", span);
+                }
+                let opt_enum = self.g.hir.option_enum;
+                let targs = vec![vb_ty];
+                let mono = self.g.ensure_mono_enum(opt_enum, &targs)?;
+                (
+                    NativeSysOp::LinuxReadFile,
+                    vec![self.check_str_arg(&args[0])?],
+                    Ty::Enum(opt_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+            HirNativeSysOp::LinuxEnvVar => {
+                if args.len() != 1 {
+                    return self.g.err("__linux_env_opt の引数は 1 個です", span);
+                }
+                let opt_enum = self.g.hir.option_enum;
+                let targs = vec![Ty::Str];
+                let mono = self.g.ensure_mono_enum(opt_enum, &targs)?;
+                (
+                    NativeSysOp::LinuxEnvVar,
+                    vec![self.check_str_arg(&args[0])?],
+                    Ty::Enum(opt_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+            HirNativeSysOp::LinuxUdpQuery => {
+                if args.len() != 4 {
+                    return self.g.err("__linux_udp_exchange の引数は 4 個です", span);
+                }
+                let res_enum = self.g.hir.result_enum;
+                let targs = vec![vb_ty, Ty::Str];
+                let mono = self.g.ensure_mono_enum(res_enum, &targs)?;
+                (
+                    NativeSysOp::LinuxUdpQuery,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                        self.check_byte_vec_arg(&args[2])?,
+                        self.check_int64_arg(&args[3])?,
+                    ],
+                    Ty::Enum(res_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+            HirNativeSysOp::LinuxTcpConnect => {
+                if args.len() != 3 {
+                    return self.g.err("__linux_tcp_connect の引数は 3 個です", span);
+                }
+                let res_enum = self.g.hir.result_enum;
+                let targs = vec![Ty::Int, Ty::Str];
+                let mono = self.g.ensure_mono_enum(res_enum, &targs)?;
+                (
+                    NativeSysOp::LinuxTcpConnect,
+                    vec![
+                        self.check_byte_vec_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                        self.check_int64_arg(&args[2])?,
+                    ],
+                    Ty::Enum(res_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+            HirNativeSysOp::LinuxTcpWrite => {
+                if args.len() != 2 {
+                    return self.g.err("__linux_tcp_write_all の引数は 2 個です", span);
+                }
+                let res_enum = self.g.hir.result_enum;
+                let targs = vec![Ty::Unit, Ty::Str];
+                let mono = self.g.ensure_mono_enum(res_enum, &targs)?;
+                (
+                    NativeSysOp::LinuxTcpWrite,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_byte_vec_arg(&args[1])?,
+                    ],
+                    Ty::Enum(res_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+            HirNativeSysOp::LinuxTcpRead => {
+                if args.len() != 2 {
+                    return self.g.err("__linux_tcp_read の引数は 2 個です", span);
+                }
+                let res_enum = self.g.hir.result_enum;
+                let targs = vec![vb_ty, Ty::Str];
+                let mono = self.g.ensure_mono_enum(res_enum, &targs)?;
+                (
+                    NativeSysOp::LinuxTcpRead,
+                    vec![
+                        self.check_int64_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                    ],
+                    Ty::Enum(res_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+            HirNativeSysOp::LinuxTcpClose => {
+                if args.len() != 1 {
+                    return self.g.err("__linux_tcp_close の引数は 1 個です", span);
+                }
+                (
+                    NativeSysOp::LinuxTcpClose,
+                    vec![self.check_int64_arg(&args[0])?],
+                    Ty::Unit,
+                    PhysicalRep::Unit,
+                    None,
+                )
+            }
+            HirNativeSysOp::WinHttpRaw => {
+                if args.len() != 8 {
+                    return self.g.err("__win_http_raw の引数は 8 個です", span);
+                }
+                let res_enum = self.g.hir.result_enum;
+                let targs = vec![vb_ty, Ty::Str];
+                let mono = self.g.ensure_mono_enum(res_enum, &targs)?;
+                (
+                    NativeSysOp::WinHttpRaw,
+                    vec![
+                        self.check_byte_vec_arg(&args[0])?,
+                        self.check_int64_arg(&args[1])?,
+                        self.check_int64_arg(&args[2])?,
+                        self.check_int64_arg(&args[3])?,
+                        self.check_byte_vec_arg(&args[4])?,
+                        self.check_byte_vec_arg(&args[5])?,
+                        self.check_byte_vec_arg(&args[6])?,
+                        self.check_byte_vec_arg(&args[7])?,
+                    ],
+                    Ty::Enum(res_enum, targs),
+                    PhysicalRep::Enum(mono.core_id),
+                    Some(mono.core_id),
+                )
+            }
+        };
+        Ok(CheckedExpr {
+            core: Expr::new(
+                ExprKind::NativeSys {
+                    op: core_op,
+                    args: core_args,
+                    aux_enum_id,
+                },
+                ret_rep,
+                span,
+            ),
+            ty: ret_ty,
             sym: self.g.fresh_opaque(),
         })
     }
