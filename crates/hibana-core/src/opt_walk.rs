@@ -3,8 +3,8 @@
 use crate::opt::QuickWalker;
 use crate::opt_util::{prune_dead_lit_lets, rename_block_locals};
 use crate::{
-    Block, CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, Lit, LocalId, OverflowMode, PhysicalRep,
-    Stmt, TagArm,
+    Block, CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, IntBitOp, Lit, LocalId, OverflowMode,
+    PhysicalRep, Stmt, TagArm,
 };
 use std::collections::HashMap;
 
@@ -86,6 +86,44 @@ impl<'a> QuickWalker<'a> {
                     return Expr::new(ExprKind::Lit(Lit::Bool(!b)), rep, span);
                 }
                 Expr::new(ExprKind::Not(Box::new(x)), rep, span)
+            }
+            ExprKind::IntBitNot(inner) => {
+                let x = self.walk_expr(inner);
+                if let ExprKind::Lit(Lit::Int(n)) = x.kind {
+                    self.stats.folded_exprs += 1;
+                    return Expr::new(ExprKind::Lit(Lit::Int(!n)), rep, span);
+                }
+                Expr::new(ExprKind::IntBitNot(Box::new(x)), rep, span)
+            }
+            ExprKind::IntU8Mask(inner) => {
+                let x = self.walk_expr(inner);
+                if let ExprKind::Lit(Lit::Int(n)) = x.kind {
+                    self.stats.folded_exprs += 1;
+                    return Expr::new(ExprKind::Lit(Lit::Int(n & 0xFF)), rep, span);
+                }
+                Expr::new(ExprKind::IntU8Mask(Box::new(x)), rep, span)
+            }
+            ExprKind::IntBitBin { op, lhs, rhs } => {
+                let a = self.walk_expr(lhs);
+                let b = self.walk_expr(rhs);
+                if let (ExprKind::Lit(Lit::Int(x)), ExprKind::Lit(Lit::Int(y))) = (&a.kind, &b.kind)
+                {
+                    self.stats.folded_exprs += 1;
+                    return Expr::new(
+                        ExprKind::Lit(Lit::Int(eval_bit_bin(*op, *x, *y))),
+                        rep,
+                        span,
+                    );
+                }
+                Expr::new(
+                    ExprKind::IntBitBin {
+                        op: *op,
+                        lhs: Box::new(a),
+                        rhs: Box::new(b),
+                    },
+                    rep,
+                    span,
+                )
             }
             ExprKind::IntBin {
                 op,
@@ -595,6 +633,15 @@ impl<'a> QuickWalker<'a> {
                 extern_id: *extern_id,
                 args: args.iter().map(|a| self.walk_expr(a)).collect(),
             },
+            ExprKind::NativeSys {
+                op,
+                args,
+                aux_enum_id,
+            } => ExprKind::NativeSys {
+                op: *op,
+                args: args.iter().map(|a| self.walk_expr(a)).collect(),
+                aux_enum_id: *aux_enum_id,
+            },
             ExprKind::AsyncSleep(x) => ExprKind::AsyncSleep(Box::new(self.walk_expr(x))),
             ExprKind::AsyncYield => ExprKind::AsyncYield,
             ExprKind::ParallelAll { jobs, elem_rep } => ExprKind::ParallelAll {
@@ -714,6 +761,21 @@ fn collapse_block_expr(mut block: Block, rep: PhysicalRep, span: hibana_span::Sp
         }
     }
     Expr::new(ExprKind::Block(block), rep, span)
+}
+
+fn eval_bit_bin(op: IntBitOp, a: i64, b: i64) -> i64 {
+    let sh = (b as u32) & 63;
+    match op {
+        IntBitOp::And => a & b,
+        IntBitOp::Or => a | b,
+        IntBitOp::Xor => a ^ b,
+        IntBitOp::Shl => ((a as u64).wrapping_shl(sh)) as i64,
+        IntBitOp::ShrU => ((a as u64).wrapping_shr(sh)) as i64,
+        IntBitOp::Sar => a.wrapping_shr(sh),
+        IntBitOp::WrappingAdd => a.wrapping_add(b),
+        IntBitOp::WrappingSub => a.wrapping_sub(b),
+        IntBitOp::WrappingMul => a.wrapping_mul(b),
+    }
 }
 
 fn fold_int_bin(op: IntBinOp, a: i64, b: i64, rep: crate::IntRep) -> Option<i64> {

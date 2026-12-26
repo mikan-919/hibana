@@ -79,6 +79,7 @@ pub fn optimize_program_with_stats(program: &Program) -> (Program, OptStats) {
         entry: program.entry,
         tests: program.tests.clone(),
         entry_provides_console: program.entry_provides_console,
+        native_http_handler: program.native_http_handler,
     };
     (optimized, stats)
 }
