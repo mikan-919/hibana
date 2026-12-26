@@ -3,7 +3,9 @@
 use crate::Evaluator;
 use crate::ops::{ipow64, values_deep_eq};
 use crate::value::{CtxNode, Flow, Value};
-use hibana_core::{CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, Lit, LocalId, OverflowMode};
+use hibana_core::{
+    CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, IntBitOp, Lit, LocalId, OverflowMode,
+};
 use hibana_span::{Error, R};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -41,9 +43,12 @@ impl<'a> Evaluator<'a> {
             }
             ExprKind::IntCast { .. }
             | ExprKind::IntNeg { .. }
+            | ExprKind::IntBitNot(_)
+            | ExprKind::IntU8Mask(_)
             | ExprKind::FloatNeg(_)
             | ExprKind::Not(_)
             | ExprKind::IntBin { .. }
+            | ExprKind::IntBitBin { .. }
             | ExprKind::FloatBin { .. }
             | ExprKind::IntPow { .. }
             | ExprKind::FloatPow { .. }
@@ -155,6 +160,41 @@ impl<'a> Evaluator<'a> {
                 Flow::Normal(_) => Err(Error::new("bool 型が必要です").at(span)),
                 other => Ok(other),
             },
+            ExprKind::IntBitNot(inner) => match self.eval_expr(inner, locals, ctx)? {
+                Flow::Normal(Value::Int(n)) => Ok(Flow::Normal(Value::Int(!n))),
+                Flow::Normal(_) => Err(Error::new("整数型が必要です").at(span)),
+                other => Ok(other),
+            },
+            ExprKind::IntU8Mask(inner) => match self.eval_expr(inner, locals, ctx)? {
+                Flow::Normal(Value::Int(n)) => Ok(Flow::Normal(Value::Int(n & 0xFF))),
+                Flow::Normal(_) => Err(Error::new("整数型が必要です").at(span)),
+                other => Ok(other),
+            },
+            ExprKind::IntBitBin { op, lhs, rhs } => {
+                let a = match self.eval_expr(lhs, locals, ctx)? {
+                    Flow::Normal(Value::Int(n)) => n,
+                    Flow::Normal(_) => return Err(Error::new("整数型が必要です").at(span)),
+                    other => return Ok(other),
+                };
+                let b = match self.eval_expr(rhs, locals, ctx)? {
+                    Flow::Normal(Value::Int(n)) => n,
+                    Flow::Normal(_) => return Err(Error::new("整数型が必要です").at(span)),
+                    other => return Ok(other),
+                };
+                let sh = (b as u32) & 63;
+                let r = match op {
+                    IntBitOp::And => a & b,
+                    IntBitOp::Or => a | b,
+                    IntBitOp::Xor => a ^ b,
+                    IntBitOp::Shl => ((a as u64).wrapping_shl(sh)) as i64,
+                    IntBitOp::ShrU => ((a as u64).wrapping_shr(sh)) as i64,
+                    IntBitOp::Sar => a.wrapping_shr(sh),
+                    IntBitOp::WrappingAdd => a.wrapping_add(b),
+                    IntBitOp::WrappingSub => a.wrapping_sub(b),
+                    IntBitOp::WrappingMul => a.wrapping_mul(b),
+                };
+                Ok(Flow::Normal(Value::Int(r)))
+            }
             ExprKind::IntBin {
                 op,
                 lhs,

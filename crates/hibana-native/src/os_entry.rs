@@ -70,6 +70,26 @@ pub struct RuntimeSyms {
     pub rt_env_var: SymId,
     pub rt_fs_read_bytes: SymId,
     pub rt_fs_exists: SymId,
+    pub os_linux_syscall: SymId,
+    pub os_winhttp_open: SymId,
+    pub os_winhttp_set_timeouts: SymId,
+    pub os_winhttp_connect: SymId,
+    pub os_winhttp_open_request: SymId,
+    pub os_winhttp_set_option: SymId,
+    pub os_winhttp_send_request: SymId,
+    pub os_winhttp_receive_response: SymId,
+    pub os_winhttp_query_headers: SymId,
+    pub os_winhttp_read_data: SymId,
+    pub os_winhttp_close_handle: SymId,
+    pub rt_linux_getrandom: SymId,
+    pub rt_linux_unix_time: SymId,
+    pub rt_linux_read_file_opt: SymId,
+    pub rt_linux_udp_query: SymId,
+    pub rt_linux_tcp_connect: SymId,
+    pub rt_linux_tcp_write: SymId,
+    pub rt_linux_tcp_read: SymId,
+    pub rt_linux_tcp_close: SymId,
+    pub rt_winhttp_raw: SymId,
     pub first_user_sym: u32,
 }
 
@@ -146,26 +166,51 @@ impl RuntimeSyms {
             rt_env_var: SymId(61),
             rt_fs_read_bytes: SymId(62),
             rt_fs_exists: SymId(63),
-            first_user_sym: 64,
+            os_linux_syscall: SymId(64),
+            os_winhttp_open: SymId(65),
+            os_winhttp_set_timeouts: SymId(66),
+            os_winhttp_connect: SymId(67),
+            os_winhttp_open_request: SymId(68),
+            os_winhttp_set_option: SymId(69),
+            os_winhttp_send_request: SymId(70),
+            os_winhttp_receive_response: SymId(71),
+            os_winhttp_query_headers: SymId(72),
+            os_winhttp_read_data: SymId(73),
+            os_winhttp_close_handle: SymId(74),
+            rt_linux_getrandom: SymId(75),
+            rt_linux_unix_time: SymId(76),
+            rt_linux_read_file_opt: SymId(77),
+            rt_linux_udp_query: SymId(78),
+            rt_linux_tcp_connect: SymId(79),
+            rt_linux_tcp_write: SymId(80),
+            rt_linux_tcp_read: SymId(81),
+            rt_linux_tcp_close: SymId(82),
+            rt_winhttp_raw: SymId(83),
+            first_user_sym: 84,
         }
     }
 }
 
-/// `_start` および OS 固有リーフ関数 4 本を `CodeBuf` の先頭に出力し、`_start` の `.text` 内オフセットを返す。
-pub fn emit_os_primitives(code: &mut CodeBuf, target: TargetOs, syms: &RuntimeSyms) -> u32 {
+/// `_start` および OS 固有リーフ関数を `CodeBuf` の先頭に出力し、`_start` の `.text` 内オフセットを返す。
+pub fn emit_os_primitives(
+    code: &mut CodeBuf,
+    target: TargetOs,
+    syms: &RuntimeSyms,
+    needs_net: bool,
+) -> u32 {
     code.align16();
     let entry_off = code.bytes.len() as u32;
     code.define_sym(syms.start);
 
     match target {
-        TargetOs::LinuxX64 => emit_linux_primitives(code, syms),
-        TargetOs::WindowsX64 => emit_windows_primitives(code, syms),
+        TargetOs::LinuxX64 => emit_linux_primitives(code, syms, needs_net),
+        TargetOs::WindowsX64 => emit_windows_primitives(code, syms, needs_net),
     }
 
     entry_off
 }
 
-fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
+fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms, needs_net: bool) {
     // 1. _start: カーネルスタック先頭 [rsp]=argc, rsp+8=argv, rsp+16+argc*8=envp を .data に退避してから 16B 整合
     code.load_u64(Gpr::Rax, Gpr::Rsp, 0);
     code.lea_mem(Gpr::Rcx, Gpr::Rsp, 8);
@@ -315,6 +360,21 @@ fn emit_linux_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.define_sym(syms.os_free_env_block);
     code.mov_imm64(Gpr::Rax, 0);
     code.ret();
+
+    if needs_net {
+        // 15. os_linux_syscall(nr: rdi, a1: rsi, a2: rdx, a3: rcx, a4: r8, a5: r9) -> rax (a6 = 0)
+        code.align16();
+        code.define_sym(syms.os_linux_syscall);
+        code.mov_rr(Gpr::Rax, Gpr::Rdi);
+        code.mov_rr(Gpr::Rdi, Gpr::Rsi);
+        code.mov_rr(Gpr::Rsi, Gpr::Rdx);
+        code.mov_rr(Gpr::Rdx, Gpr::Rcx);
+        code.mov_rr(Gpr::R10, Gpr::R8);
+        code.mov_rr(Gpr::R8, Gpr::R9);
+        code.mov_imm64(Gpr::R9, 0);
+        code.syscall();
+        code.ret();
+    }
 }
 
 fn emit_linux_write_fixed_fd(code: &mut CodeBuf, sym: SymId, fd: i64) {
@@ -344,7 +404,7 @@ fn emit_linux_write_fixed_fd(code: &mut CodeBuf, sym: SymId, fd: i64) {
     code.ret();
 }
 
-fn emit_windows_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
+fn emit_windows_primitives(code: &mut CodeBuf, syms: &RuntimeSyms, needs_net: bool) {
     // 1. _start: Windows ローダから rsp % 16 == 8 で call される
     // sub rsp, 0x28 (40B = 8B align + 32B Win64 shadow space) -> rsp % 16 == 0!
     code.sub_imm32(Gpr::Rsp, 0x28);
@@ -552,6 +612,31 @@ fn emit_windows_primitives(code: &mut CodeBuf, syms: &RuntimeSyms) {
     code.mov_imm64(Gpr::Rax, 0);
     code.add_imm32(Gpr::Rsp, 0x28);
     code.ret();
+
+    if needs_net {
+        for (sym, imp) in [
+            (syms.os_winhttp_open, WinImport::WinHttpOpen),
+            (syms.os_winhttp_set_timeouts, WinImport::WinHttpSetTimeouts),
+            (syms.os_winhttp_connect, WinImport::WinHttpConnect),
+            (syms.os_winhttp_open_request, WinImport::WinHttpOpenRequest),
+            (syms.os_winhttp_set_option, WinImport::WinHttpSetOption),
+            (syms.os_winhttp_send_request, WinImport::WinHttpSendRequest),
+            (
+                syms.os_winhttp_receive_response,
+                WinImport::WinHttpReceiveResponse,
+            ),
+            (
+                syms.os_winhttp_query_headers,
+                WinImport::WinHttpQueryHeaders,
+            ),
+            (syms.os_winhttp_read_data, WinImport::WinHttpReadData),
+            (syms.os_winhttp_close_handle, WinImport::WinHttpCloseHandle),
+        ] {
+            code.align16();
+            code.define_sym(sym);
+            code.jmp_win_iat(imp);
+        }
+    }
 }
 
 fn emit_windows_write_handle(code: &mut CodeBuf, sym: SymId, handle_slot: GlobalSlot) {

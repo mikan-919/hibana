@@ -53,7 +53,8 @@ impl Cc {
     }
 }
 
-/// Windows `KERNEL32.dll` IAT インポートスロット識別子（0..=11）。
+/// Windows `KERNEL32.dll` (0..=11) および `WINHTTP.dll` (13..=22) IAT インポートスロット識別子。
+/// スロット 12 は `KERNEL32.dll` IAT の 64bit NULL 終端用に予約されている。
 #[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WinImport {
@@ -69,10 +70,21 @@ pub enum WinImport {
     GetFileAttributesA = 9,
     GetEnvironmentStringsA = 10,
     FreeEnvironmentStringsA = 11,
+    // slot 12 = KERNEL32.dll IAT null terminator
+    WinHttpOpen = 13,
+    WinHttpSetTimeouts = 14,
+    WinHttpConnect = 15,
+    WinHttpOpenRequest = 16,
+    WinHttpSetOption = 17,
+    WinHttpSendRequest = 18,
+    WinHttpReceiveResponse = 19,
+    WinHttpQueryHeaders = 20,
+    WinHttpReadData = 21,
+    WinHttpCloseHandle = 22,
 }
 
 impl WinImport {
-    pub const ALL: [Self; 12] = [
+    pub const KERNEL32_ALL: [Self; 12] = [
         Self::GetStdHandle,
         Self::WriteFile,
         Self::ReadFile,
@@ -85,6 +97,19 @@ impl WinImport {
         Self::GetFileAttributesA,
         Self::GetEnvironmentStringsA,
         Self::FreeEnvironmentStringsA,
+    ];
+
+    pub const WINHTTP_ALL: [Self; 10] = [
+        Self::WinHttpOpen,
+        Self::WinHttpSetTimeouts,
+        Self::WinHttpConnect,
+        Self::WinHttpOpenRequest,
+        Self::WinHttpSetOption,
+        Self::WinHttpSendRequest,
+        Self::WinHttpReceiveResponse,
+        Self::WinHttpQueryHeaders,
+        Self::WinHttpReadData,
+        Self::WinHttpCloseHandle,
     ];
 
     pub fn name(self) -> &'static str {
@@ -101,6 +126,16 @@ impl WinImport {
             Self::GetFileAttributesA => "GetFileAttributesA",
             Self::GetEnvironmentStringsA => "GetEnvironmentStringsA",
             Self::FreeEnvironmentStringsA => "FreeEnvironmentStringsA",
+            Self::WinHttpOpen => "WinHttpOpen",
+            Self::WinHttpSetTimeouts => "WinHttpSetTimeouts",
+            Self::WinHttpConnect => "WinHttpConnect",
+            Self::WinHttpOpenRequest => "WinHttpOpenRequest",
+            Self::WinHttpSetOption => "WinHttpSetOption",
+            Self::WinHttpSendRequest => "WinHttpSendRequest",
+            Self::WinHttpReceiveResponse => "WinHttpReceiveResponse",
+            Self::WinHttpQueryHeaders => "WinHttpQueryHeaders",
+            Self::WinHttpReadData => "WinHttpReadData",
+            Self::WinHttpCloseHandle => "WinHttpCloseHandle",
         }
     }
 
@@ -344,6 +379,11 @@ impl CodeBuf {
     pub fn call_win_iat(&mut self, imp: WinImport) {
         self.bytes.push(0xFF);
         self.emit_rip_rel(2, RelocTarget::WinIat(imp));
+    }
+
+    pub fn jmp_win_iat(&mut self, imp: WinImport) {
+        self.bytes.push(0xFF);
+        self.emit_rip_rel(4, RelocTarget::WinIat(imp));
     }
 
     // ---- GPR 転送・アドレス計算 ----

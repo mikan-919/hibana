@@ -2,7 +2,7 @@
 
 use crate::{Emitter, emit_num_check, js_str_lit, local_js_name, rep_descriptor, span_line};
 use hibana_core::{
-    CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, IntRep, Lit, OverflowMode, PhysicalRep,
+    CmpOp, Expr, ExprKind, FloatBinOp, IntBinOp, IntBitOp, IntRep, Lit, OverflowMode, PhysicalRep,
 };
 
 impl<'a> Emitter<'a> {
@@ -101,6 +101,45 @@ impl<'a> Emitter<'a> {
                 let v = self.emit_expr(inner, ctx_var);
                 let tmp = self.fresh_tmp();
                 self.line(&format!("const {tmp} = !{v};"));
+                tmp
+            }
+            ExprKind::IntBitNot(inner) => {
+                let v = self.emit_expr(inner, ctx_var);
+                let tmp = self.fresh_tmp();
+                self.line(&format!("const {tmp} = BigInt.asIntN(64, ~({v}));"));
+                tmp
+            }
+            ExprKind::IntU8Mask(inner) => {
+                let v = self.emit_expr(inner, ctx_var);
+                let tmp = self.fresh_tmp();
+                self.line(&format!("const {tmp} = Number(BigInt.asUintN(8, {v}));"));
+                tmp
+            }
+            ExprKind::IntBitBin { op, lhs, rhs } => {
+                let a = self.emit_expr(lhs, ctx_var);
+                let b = self.emit_expr(rhs, ctx_var);
+                let tmp = self.fresh_tmp();
+                let code = match op {
+                    IntBitOp::And => format!("BigInt.asIntN(64, ({a} & {b}))"),
+                    IntBitOp::Or => format!("BigInt.asIntN(64, ({a} | {b}))"),
+                    IntBitOp::Xor => format!("BigInt.asIntN(64, ({a} ^ {b}))"),
+                    IntBitOp::Shl => format!("BigInt.asIntN(64, ({a} << ({b} & 63n)))"),
+                    IntBitOp::ShrU => {
+                        format!("BigInt.asIntN(64, (BigInt.asUintN(64, {a}) >> ({b} & 63n)))")
+                    }
+                    IntBitOp::Sar => format!("BigInt.asIntN(64, ({a} >> ({b} & 63n)))"),
+                    IntBitOp::WrappingAdd => format!("BigInt.asIntN(64, ({a} + {b}))"),
+                    IntBitOp::WrappingSub => format!("BigInt.asIntN(64, ({a} - {b}))"),
+                    IntBitOp::WrappingMul => format!("BigInt.asIntN(64, ({a} * {b}))"),
+                };
+                self.line(&format!("const {tmp} = {code};"));
+                tmp
+            }
+            ExprKind::NativeSys { .. } => {
+                let tmp = self.fresh_tmp();
+                self.line(&format!(
+                    "const {tmp} = $fail(\"ネイティブ専用内部プリミティブは JS では実行できません\", {ln});"
+                ));
                 tmp
             }
             ExprKind::IntBin {

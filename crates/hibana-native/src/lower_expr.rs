@@ -64,6 +64,31 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 let v = self.lower_expr(inner)?;
                 Ok(self.b.alu(LirAluOp::BitXor, v, self.b.iconst(1)))
             }
+            ExprKind::IntBitNot(inner) => {
+                let v = self.lower_expr(inner)?;
+                Ok(self.b.alu(LirAluOp::BitXor, v, self.b.iconst(-1)))
+            }
+            ExprKind::IntU8Mask(inner) => {
+                let v = self.lower_expr(inner)?;
+                Ok(self.b.alu(LirAluOp::BitAnd, v, self.b.iconst(0xFF)))
+            }
+            ExprKind::IntBitBin { op, lhs, rhs } => {
+                let lv = self.lower_expr(lhs)?;
+                let rv = self.lower_expr(rhs)?;
+                let alu = match op {
+                    hibana_core::IntBitOp::And => LirAluOp::BitAnd,
+                    hibana_core::IntBitOp::Or => LirAluOp::BitOr,
+                    hibana_core::IntBitOp::Xor => LirAluOp::BitXor,
+                    hibana_core::IntBitOp::Shl => LirAluOp::Shl,
+                    hibana_core::IntBitOp::ShrU => LirAluOp::ShrU,
+                    hibana_core::IntBitOp::Sar => LirAluOp::Sar,
+                    hibana_core::IntBitOp::WrappingAdd => LirAluOp::Add,
+                    hibana_core::IntBitOp::WrappingSub => LirAluOp::Sub,
+                    hibana_core::IntBitOp::WrappingMul => LirAluOp::Imul,
+                };
+                Ok(self.b.alu(alu, lv, rv))
+            }
+            ExprKind::NativeSys { op, args, .. } => self.lower_native_sys(*op, args, line),
             ExprKind::IntBin {
                 op, lhs, rhs, mode, ..
             } => self.lower_int_bin(*op, lhs, rhs, *mode, expr.rep.as_int(), line),

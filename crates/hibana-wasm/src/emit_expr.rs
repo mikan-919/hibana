@@ -68,6 +68,40 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                 self.emit_expr(inner);
                 self.fb.op(0x45); // i32.eqz
             }
+            ExprKind::IntBitNot(inner) => {
+                self.emit_expr_as_i64(inner);
+                self.fb.i64_const(-1).op(0x85); // i64.xor
+            }
+            ExprKind::IntU8Mask(inner) => {
+                self.emit_expr_as_i64(inner);
+                self.fb.i64_const(0xFF).op(0x83).op(0xA7); // i64.and -> i32.wrap_i64
+            }
+            ExprKind::IntBitBin { op, lhs, rhs } => {
+                self.emit_expr_as_i64(lhs);
+                self.emit_expr_as_i64(rhs);
+                let opc = match op {
+                    hibana_core::IntBitOp::And => 0x83,
+                    hibana_core::IntBitOp::Or => 0x84,
+                    hibana_core::IntBitOp::Xor => 0x85,
+                    hibana_core::IntBitOp::Shl => 0x86,
+                    hibana_core::IntBitOp::ShrU => 0x88,
+                    hibana_core::IntBitOp::Sar => 0x87,
+                    hibana_core::IntBitOp::WrappingAdd => 0x7C,
+                    hibana_core::IntBitOp::WrappingSub => 0x7D,
+                    hibana_core::IntBitOp::WrappingMul => 0x7E,
+                };
+                self.fb.op(opc);
+            }
+            ExprKind::NativeSys { .. } => {
+                let msg = self.m.pool.msg_unhandled_op as i32;
+                let fail = self.m.rt.fail;
+                let out_vt = crate::layout::val_type(&expr.rep);
+                self.fb
+                    .i32_const(msg)
+                    .i32_const(line)
+                    .call(fail)
+                    .zero_const(out_vt);
+            }
             ExprKind::IntBin {
                 op,
                 lhs,

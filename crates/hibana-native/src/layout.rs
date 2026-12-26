@@ -61,6 +61,10 @@ pub struct RodataPool {
     pub msg_io_read: u32,
     pub msg_io_write: u32,
     pub msg_bad_byte: u32,
+    pub msg_net_io: u32,
+    pub msg_net_timeout: u32,
+    pub msg_winhttp: u32,
+    pub str_winhttp_ua_w: u32,
     pub str_empty: u32,
     pub str_unit: u32,
     pub str_true: u32,
@@ -122,6 +126,10 @@ impl RodataPool {
             msg_io_read: 0,
             msg_io_write: 0,
             msg_bad_byte: 0,
+            msg_net_io: 0,
+            msg_net_timeout: 0,
+            msg_winhttp: 0,
+            str_winhttp_ua_w: 0,
             str_empty: 0,
             str_unit: 0,
             str_true: 0,
@@ -163,6 +171,14 @@ impl RodataPool {
         pool.msg_io_read = pool.intern_str("ファイルを読めません");
         pool.msg_io_write = pool.intern_str("ファイルを書き込めません");
         pool.msg_bad_byte = pool.intern_str("バイト値が 0..=255 の範囲外です");
+        pool.msg_net_io = pool.intern_str("ネットワーク通信エラーが発生しました");
+        pool.msg_net_timeout =
+            pool.intern_str("ネットワーク接続または送受信がタイムアウトしました");
+        pool.msg_winhttp = pool.intern_str("WinHTTP リクエストに失敗しました");
+        pool.str_winhttp_ua_w = pool.intern_raw_aligned(&[
+            b'h', 0, b'i', 0, b'b', 0, b'a', 0, b'n', 0, b'a', 0, b'/', 0, b'0', 0, b'.', 0, b'5',
+            0, 0, 0,
+        ]);
         pool.str_empty = pool.intern_str("");
         pool.str_unit = pool.intern_str("()");
         pool.str_true = pool.intern_str("true");
@@ -192,6 +208,15 @@ impl RodataPool {
         while !self.buf.len().is_multiple_of(8) {
             self.buf.push(0);
         }
+    }
+
+    /// 8 バイト境界整合された生バイト列（UTF-16LE 固定文字列など）を `.rodata` に配置しオフセットを返す。
+    pub fn intern_raw_aligned(&mut self, raw: &[u8]) -> u32 {
+        self.align8();
+        let off = self.buf.len() as u32;
+        self.buf.extend_from_slice(raw);
+        self.align8();
+        off
     }
 
     /// 64bit 文字列オブジェクト `[byte_len: u64][utf8_bytes...]` を配置し `.rodata` オフセットを返す。

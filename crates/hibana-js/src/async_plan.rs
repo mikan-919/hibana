@@ -4,7 +4,9 @@
 //!   到達しない純粋な同期関数・ハンドラ・クロージャは通常の同期 JS `function` / `=>` のまま出力する。
 //! - 到達しうる関数・ハンドラアーム・クロージャのみ最小不動点で `async` 化し、必要な呼び出し点にのみ `await` を付ける。
 
-use hibana_core::{Block, EffectOpId, Expr, ExprKind, FnId, PhysicalRep, Program, Stmt};
+use hibana_core::{
+    Block, EffectOpId, Expr, ExprKind, FnId, HTTP_SEND_OP, PhysicalRep, Program, Stmt,
+};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct AsyncPlan {
@@ -29,9 +31,11 @@ impl AsyncPlan {
             }
         }
 
+        let mut async_ops = HashSet::new();
+        async_ops.insert(EffectOpId::new(HTTP_SEND_OP));
         let mut plan = Self {
             async_fns: HashSet::new(),
-            async_ops: HashSet::new(),
+            async_ops,
             async_clos_with_ctx: false,
             async_clos_no_ctx: false,
             extern_modules,
@@ -161,6 +165,8 @@ impl AsyncPlan {
             | ExprKind::StrToUtf8Bytes(x)
             | ExprKind::StrFromUtf8Bytes { bytes: x, .. }
             | ExprKind::IntToFloat(x)
+            | ExprKind::IntBitNot(x)
+            | ExprKind::IntU8Mask(x)
             | ExprKind::FloatAbs(x)
             | ExprKind::FloatSqrt(x)
             | ExprKind::FloatFloor(x)
@@ -174,6 +180,7 @@ impl AsyncPlan {
             | ExprKind::Exit { value: x, .. }
             | ExprKind::Panic(x) => self.expr_awaits(program, x),
             ExprKind::IntBin { lhs: a, rhs: b, .. }
+            | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
             | ExprKind::FloatBin { lhs: a, rhs: b, .. }
             | ExprKind::IntPow { lhs: a, rhs: b, .. }
             | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -213,7 +220,8 @@ impl AsyncPlan {
             }
             ExprKind::VecLit { elems: xs, .. }
             | ExprKind::StructLit { fields: xs, .. }
-            | ExprKind::EnumLit { fields: xs, .. } => {
+            | ExprKind::EnumLit { fields: xs, .. }
+            | ExprKind::NativeSys { args: xs, .. } => {
                 xs.iter().any(|x| self.expr_awaits(program, x))
             }
             ExprKind::SwitchTag {
@@ -330,6 +338,8 @@ fn scan_nested_in_expr(program: &Program, expr: &Expr, plan: &mut AsyncPlan) -> 
         ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::AsyncYield => {}
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntBitNot(x)
+        | ExprKind::IntU8Mask(x)
         | ExprKind::FloatNeg(x)
         | ExprKind::Not(x)
         | ExprKind::ToString(x)
@@ -360,6 +370,7 @@ fn scan_nested_in_expr(program: &Program, expr: &Expr, plan: &mut AsyncPlan) -> 
             }
         }
         ExprKind::IntBin { lhs: a, rhs: b, .. }
+        | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
         | ExprKind::FloatBin { lhs: a, rhs: b, .. }
         | ExprKind::IntPow { lhs: a, rhs: b, .. }
         | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -414,7 +425,8 @@ fn scan_nested_in_expr(program: &Program, expr: &Expr, plan: &mut AsyncPlan) -> 
         | ExprKind::EnumLit { fields: xs, .. }
         | ExprKind::CallDirect { args: xs, .. }
         | ExprKind::CallExtern { args: xs, .. }
-        | ExprKind::Perform { args: xs, .. } => {
+        | ExprKind::Perform { args: xs, .. }
+        | ExprKind::NativeSys { args: xs, .. } => {
             for x in xs {
                 if scan_nested_in_expr(program, x, plan) {
                     changed = true;
