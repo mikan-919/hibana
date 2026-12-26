@@ -22,6 +22,13 @@ pub fn validate_program(program: &Program) -> R<()> {
     {
         return Err(Error::new("Core IR 検証失敗: entry FnId が存在しません"));
     }
+    if let Some(nh_id) = program.native_http_handler
+        && !fns.contains_key(&nh_id)
+    {
+        return Err(Error::new(
+            "Core IR 検証失敗: native_http_handler FnId が存在しません",
+        ));
+    }
     for (_, tfid) in &program.tests {
         if !fns.contains_key(tfid) {
             return Err(Error::new("Core IR 検証失敗: test FnId が存在しません"));
@@ -248,6 +255,44 @@ impl<'a> ValCtx<'a> {
                 if !rep_compatible(&inner.rep, &PhysicalRep::Bool) || expr.rep != PhysicalRep::Bool
                 {
                     return Err(Error::new("Core IR 検証失敗: Not の表現不整合").at(span));
+                }
+            }
+            ExprKind::IntBitNot(inner) => {
+                self.validate_expr(inner, env)?;
+                let target = PhysicalRep::Int(crate::IntRep::Int64);
+                if !rep_compatible(&inner.rep, &target) || expr.rep != target {
+                    return Err(Error::new("Core IR 検証失敗: IntBitNot の表現不整合").at(span));
+                }
+            }
+            ExprKind::IntU8Mask(inner) => {
+                self.validate_expr(inner, env)?;
+                if !rep_compatible(&inner.rep, &PhysicalRep::Int(crate::IntRep::Int64))
+                    || expr.rep != PhysicalRep::Int(crate::IntRep::UInt8)
+                {
+                    return Err(Error::new("Core IR 検証失敗: IntU8Mask の表現不整合").at(span));
+                }
+            }
+            ExprKind::IntBitBin { lhs, rhs, .. } => {
+                self.validate_expr(lhs, env)?;
+                self.validate_expr(rhs, env)?;
+                let target = PhysicalRep::Int(crate::IntRep::Int64);
+                if !rep_compatible(&lhs.rep, &target)
+                    || !rep_compatible(&rhs.rep, &target)
+                    || expr.rep != target
+                {
+                    return Err(Error::new("Core IR 検証失敗: IntBitBin の表現不整合").at(span));
+                }
+            }
+            ExprKind::NativeSys {
+                args, aux_enum_id, ..
+            } => {
+                for a in args {
+                    self.validate_expr(a, env)?;
+                }
+                if let Some(eid) = aux_enum_id
+                    && !self.enums.contains_key(eid)
+                {
+                    return Err(Error::new("Core IR 検証失敗: NativeSys の EnumId 不明").at(span));
                 }
             }
             ExprKind::IntBin {

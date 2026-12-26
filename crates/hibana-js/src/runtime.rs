@@ -337,6 +337,156 @@ const $ROOT_OPS = {
       return { $t: 1, f: ["ファイルを書き込めません (" + path + "): " + (e && e.message ? e.message : String(e))] };
     }
   },
+  "Http::send": async (req) => {
+    const methods = ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"];
+    let method = methods[req[0].$t] || "GET";
+    let curUrlStr = String(req[1]);
+    let hdrList = $vasarr(req[2]).map((h) => [String(h[0]), String(h[1])]);
+    let bodyBytes = Uint8Array.from($vasarr(req[3]));
+    const rawTimeout = Number(req[4]);
+    const timeoutMs = rawTimeout > 0 ? rawTimeout : 30000;
+    const followRedirects = Boolean(req[5]);
+    const maxRedirects = Number(req[6]);
+    const skipVerify = Boolean(req[7]);
+    const hasNodeHttp = typeof process !== "undefined" && typeof process.getBuiltinModule === "function";
+
+    const doOneNode = (m, uObj, hdrs, body) => new Promise((resolve, reject) => {
+      const isHttps = uObj.protocol === "https:";
+      const mod = process.getBuiltinModule(isHttps ? "node:https" : "node:http");
+      const outHdrs = {};
+      let hasUa = false;
+      let hasAe = false;
+      for (const [k, v] of hdrs) {
+        const lk = k.toLowerCase();
+        if (lk === "host" || lk === "content-length") continue;
+        if (lk === "user-agent") hasUa = true;
+        if (lk === "accept-encoding") hasAe = true;
+        if (Object.prototype.hasOwnProperty.call(outHdrs, k)) {
+          outHdrs[k] = Array.isArray(outHdrs[k]) ? [...outHdrs[k], v] : [outHdrs[k], v];
+        } else {
+          outHdrs[k] = v;
+        }
+      }
+      if (!hasUa) outHdrs["User-Agent"] = "hibana/0.5";
+      if (!hasAe) outHdrs["Accept-Encoding"] = "identity";
+      if (body.length > 0 || m === "POST" || m === "PUT" || m === "PATCH") {
+        outHdrs["Content-Length"] = String(body.length);
+      }
+      const opts = {
+        protocol: uObj.protocol,
+        hostname: uObj.hostname.startsWith("[") && uObj.hostname.endsWith("]") ? uObj.hostname.slice(1, -1) : uObj.hostname,
+        port: uObj.port ? Number(uObj.port) : (isHttps ? 443 : 80),
+        path: (uObj.pathname || "/") + (uObj.search || ""),
+        method: m,
+        headers: outHdrs,
+        agent: false,
+        rejectUnauthorized: !skipVerify,
+      };
+      let settled = false;
+      const r = mod.request(opts, (res) => {
+        const chunks = [];
+        res.on("data", (c) => { if (m !== "HEAD") chunks.push(Buffer.from(c)); });
+        res.on("end", () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const raw = res.rawHeaders || [];
+          const respHdrs = [];
+          for (let i = 0; i + 1 < raw.length; i += 2) {
+            respHdrs.push([String(raw[i]), String(raw[i + 1])]);
+          }
+          const total = chunks.reduce((a, b) => a + b.length, 0);
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const c of chunks) { merged.set(c, off); off += c.length; }
+          resolve({ status: res.statusCode || 200, headers: respHdrs, body: merged });
+        });
+        res.on("error", (err) => {
+          if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+        });
+      });
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; r.destroy(); reject(new Error("HTTP リクエストがタイムアウトしました")); }
+      }, timeoutMs);
+      r.on("error", (err) => {
+        if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+      });
+      if (body.length > 0 && m !== "GET" && m !== "HEAD") r.write(body);
+      r.end();
+    });
+
+    const doOneFetch = async (m, uStr, hdrs, body) => {
+      const h = new Headers();
+      for (const [k, v] of hdrs) h.append(k, v);
+      const init = {
+        method: m,
+        headers: h,
+        redirect: "manual",
+        signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
+      };
+      if (body.length > 0 && m !== "GET" && m !== "HEAD") init.body = body;
+      const resp = await fetch(uStr, init);
+      const respHdrs = [];
+      if (typeof resp.headers.getSetCookie === "function") {
+        for (const sc of resp.headers.getSetCookie()) respHdrs.push(["set-cookie", sc]);
+      }
+      resp.headers.forEach((v, k) => {
+        if (k.toLowerCase() !== "set-cookie" || respHdrs.length === 0) respHdrs.push([k, v]);
+      });
+      const ab = m === "HEAD" ? new ArrayBuffer(0) : await resp.arrayBuffer();
+      return { status: resp.status, headers: respHdrs, body: new Uint8Array(ab) };
+    };
+
+    try {
+      let hops = 0;
+      while (true) {
+        let uObj;
+        try { uObj = new URL(curUrlStr); } catch (_) {
+          return { $t: 1, f: ["不正な URL です: " + curUrlStr] };
+        }
+        if (uObj.protocol !== "http:" && uObj.protocol !== "https:") {
+          return { $t: 1, f: ["未対応の URL スキームです: " + uObj.protocol] };
+        }
+        const ans = hasNodeHttp
+          ? await doOneNode(method, uObj, hdrList, bodyBytes)
+          : await doOneFetch(method, uObj.toString(), hdrList, bodyBytes);
+        const st = ans.status;
+        if (st < 100 || st > 599) {
+          return { $t: 1, f: ["不正な HTTP ステータスコードです: " + st] };
+        }
+        const isRedir = st === 301 || st === 302 || st === 303 || st === 307 || st === 308;
+        let loc = null;
+        for (const [hk, hv] of ans.headers) {
+          if (hk.toLowerCase() === "location") { loc = hv; break; }
+        }
+        if (!followRedirects || !isRedir || loc === null) {
+          return { $t: 0, f: [[st, uObj.toString(), ans.headers, ans.body]] };
+        }
+        if (hops >= maxRedirects) {
+          return { $t: 1, f: ["リダイレクト回数が上限 (" + maxRedirects + ") を超えました"] };
+        }
+        const nextObj = new URL(loc, uObj);
+        if (nextObj.origin !== uObj.origin) {
+          hdrList = hdrList.filter(([hk]) => {
+            const lk = hk.toLowerCase();
+            return lk !== "authorization" && lk !== "cookie";
+          });
+        }
+        if (st === 303 || ((st === 301 || st === 302) && method === "POST")) {
+          method = "GET";
+          bodyBytes = new Uint8Array(0);
+          hdrList = hdrList.filter(([hk]) => {
+            const lk = hk.toLowerCase();
+            return lk !== "content-type" && lk !== "content-length";
+          });
+        }
+        curUrlStr = nextObj.toString();
+        hops += 1;
+      }
+    } catch (e) {
+      return { $t: 1, f: ["HTTP 通信エラー: " + (e && e.message ? e.message : String(e))] };
+    }
+  },
 };
 
 function $cperform(ctx, op, args, line) {

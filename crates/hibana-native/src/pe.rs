@@ -22,57 +22,83 @@ struct IdataSection {
     iat_size: u32,
 }
 
-/// `KERNEL32.dll` の `WinImport::ALL` を持つ `.idata` を構築する。
-fn build_kernel32_idata(idata_rva: u32) -> IdataSection {
-    let n = WinImport::ALL.len();
-    let table_bytes = ((n + 1) * 8) as u32;
-    // レイアウト:
-    // [0..table_bytes]:                 IAT (n × u64 + null terminator u64)
-    // [table_bytes..2*table_bytes]:     ILT (n × u64 + null terminator u64)
-    // [2*table_bytes..2*table_bytes+40]: IMAGE_IMPORT_DESCRIPTOR × 2 (KERNEL32 + zero terminator = 40 bytes)
-    // [2*table_bytes+40..]:             "KERNEL32.dll\0" + 2B-aligned IMAGE_IMPORT_BY_NAME 群
+/// `KERNEL32.dll`（および `needs_winhttp` 時は `WINHTTP.dll`）を持つ `.idata` を構築する。
+fn build_pe_idata(idata_rva: u32, needs_winhttp: bool) -> IdataSection {
+    let k_len = WinImport::KERNEL32_ALL.len(); // 12
+    let w_len = if needs_winhttp {
+        WinImport::WINHTTP_ALL.len() // 10
+    } else {
+        0
+    };
+    let total_slots = if needs_winhttp {
+        (k_len + 1) + (w_len + 1) // 13 + 11 = 24 slots
+    } else {
+        k_len + 1 // 13 slots
+    };
+    let table_bytes = (total_slots * 8) as u32;
+    let num_descs = if needs_winhttp { 3u32 } else { 2u32 }; // +1 zero terminator
+
     let iat_off = 0u32;
     let iat_size = table_bytes;
     let ilt_off = table_bytes;
     let import_dir_off = table_bytes * 2;
-    let import_dir_size = 40u32;
+    let import_dir_size = num_descs * 20;
 
     let mut bytes = vec![0u8; (import_dir_off + import_dir_size) as usize];
 
-    let dll_name_off = bytes.len() as u32;
+    let k_dll_name_off = bytes.len() as u32;
     bytes.extend_from_slice(b"KERNEL32.dll\0");
 
-    let mut hint_rvas = vec![0u32; n];
-    for (idx, imp) in WinImport::ALL.iter().copied().enumerate() {
+    for imp in WinImport::KERNEL32_ALL {
         if !bytes.len().is_multiple_of(2) {
             bytes.push(0);
         }
         let off = bytes.len() as u32;
-        hint_rvas[idx] = idata_rva + off;
-        bytes.extend_from_slice(&0u16.to_le_bytes()); // Hint = 0
+        let hrva = u64::from(idata_rva + off).to_le_bytes();
+        bytes.extend_from_slice(&0u16.to_le_bytes());
         bytes.extend_from_slice(imp.name().as_bytes());
         bytes.push(0);
+
+        let slot_off = imp.iat_byte_offset() as usize;
+        bytes[iat_off as usize + slot_off..iat_off as usize + slot_off + 8].copy_from_slice(&hrva);
+        bytes[ilt_off as usize + slot_off..ilt_off as usize + slot_off + 8].copy_from_slice(&hrva);
     }
 
-    // IAT & ILT に同一の Hint/Name RVA を書き込む
-    for (idx, &hrva) in hint_rvas.iter().enumerate() {
-        let entry = u64::from(hrva).to_le_bytes();
-        let iat_pos = (iat_off as usize) + idx * 8;
-        let ilt_pos = (ilt_off as usize) + idx * 8;
-        bytes[iat_pos..iat_pos + 8].copy_from_slice(&entry);
-        bytes[ilt_pos..ilt_pos + 8].copy_from_slice(&entry);
-    }
+    // IMAGE_IMPORT_DESCRIPTOR[0]: KERNEL32.dll
+    let d0 = import_dir_off as usize;
+    bytes[d0..d0 + 4].copy_from_slice(&(idata_rva + ilt_off).to_le_bytes());
+    bytes[d0 + 12..d0 + 16].copy_from_slice(&(idata_rva + k_dll_name_off).to_le_bytes());
+    bytes[d0 + 16..d0 + 20].copy_from_slice(&(idata_rva + iat_off).to_le_bytes());
 
-    // IMAGE_IMPORT_DESCRIPTOR[0] (20 bytes at offset 96)
-    let desc_pos = import_dir_off as usize;
-    let orig_first_thunk = idata_rva + ilt_off;
-    let name_rva = idata_rva + dll_name_off;
-    let first_thunk = idata_rva + iat_off;
-    bytes[desc_pos..desc_pos + 4].copy_from_slice(&orig_first_thunk.to_le_bytes());
-    // TimeDateStamp (0), ForwarderChain (0) already zeroed at [desc_pos+4..desc_pos+12]
-    bytes[desc_pos + 12..desc_pos + 16].copy_from_slice(&name_rva.to_le_bytes());
-    bytes[desc_pos + 16..desc_pos + 20].copy_from_slice(&first_thunk.to_le_bytes());
-    // IMAGE_IMPORT_DESCRIPTOR[1] at [116..136] is all zeros (null terminator)
+    if needs_winhttp {
+        let w_dll_name_off = bytes.len() as u32;
+        bytes.extend_from_slice(b"WINHTTP.dll\0");
+
+        for imp in WinImport::WINHTTP_ALL {
+            if !bytes.len().is_multiple_of(2) {
+                bytes.push(0);
+            }
+            let off = bytes.len() as u32;
+            let hrva = u64::from(idata_rva + off).to_le_bytes();
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+            bytes.extend_from_slice(imp.name().as_bytes());
+            bytes.push(0);
+
+            let slot_off = imp.iat_byte_offset() as usize;
+            bytes[iat_off as usize + slot_off..iat_off as usize + slot_off + 8]
+                .copy_from_slice(&hrva);
+            bytes[ilt_off as usize + slot_off..ilt_off as usize + slot_off + 8]
+                .copy_from_slice(&hrva);
+        }
+
+        // IMAGE_IMPORT_DESCRIPTOR[1]: WINHTTP.dll (starts at slot 13 = +104 bytes)
+        let w_slot_byte_off = WinImport::WinHttpOpen.iat_byte_offset();
+        let d1 = d0 + 20;
+        bytes[d1..d1 + 4].copy_from_slice(&(idata_rva + ilt_off + w_slot_byte_off).to_le_bytes());
+        bytes[d1 + 12..d1 + 16].copy_from_slice(&(idata_rva + w_dll_name_off).to_le_bytes());
+        bytes[d1 + 16..d1 + 20]
+            .copy_from_slice(&(idata_rva + iat_off + w_slot_byte_off).to_le_bytes());
+    }
 
     IdataSection {
         bytes,
@@ -85,10 +111,21 @@ fn build_kernel32_idata(idata_rva: u32) -> IdataSection {
 
 /// `.text`（未パッチ `CodeBuf`）、`.rdata`、`.data` サイズからスタンドアロン Windows `PE32+` `.exe` を構築する。
 pub fn build_windows_pe64(
+    code: CodeBuf,
+    entry_text_offset: u32,
+    rdata: &[u8],
+    data_size: usize,
+) -> Vec<u8> {
+    build_windows_pe64_with_opts(code, entry_text_offset, rdata, data_size, false)
+}
+
+/// `WINHTTP.dll` インポート有無を指定してスタンドアロン Windows `PE32+` `.exe` を構築する。
+pub fn build_windows_pe64_with_opts(
     mut code: CodeBuf,
     entry_text_offset: u32,
     rdata: &[u8],
     data_size: usize,
+    needs_winhttp: bool,
 ) -> Vec<u8> {
     let text_vsize = code.bytes.len().max(1) as u32;
     let rdata_vsize = rdata.len().max(1) as u32;
@@ -98,7 +135,7 @@ pub fn build_windows_pe64(
     let rdata_rva = text_rva + align_up_u32(text_vsize, PE_SECT_ALIGN);
     let idata_rva = rdata_rva + align_up_u32(rdata_vsize, PE_SECT_ALIGN);
 
-    let idata = build_kernel32_idata(idata_rva);
+    let idata = build_pe_idata(idata_rva, needs_winhttp);
     let idata_vsize = idata.bytes.len() as u32;
     let data_rva = idata_rva + align_up_u32(idata_vsize, PE_SECT_ALIGN);
     let size_of_image = data_rva + align_up_u32(data_vsize, PE_SECT_ALIGN);

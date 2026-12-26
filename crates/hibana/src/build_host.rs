@@ -1,5 +1,6 @@
-//! `hibana build` ターゲット解決とホスト環境ケイパビリティ（`std::build::Build`, `std::fs::Fs`, `std::env::Env`）実装。
+//! `hibana build` ターゲット解決とホスト環境ケイパビリティ（`std::build::Build`, `std::fs::Fs`, `std::env::Env`, `std::http::Http`）実装。
 
+use crate::net::{HttpRequest, send_http};
 use hibana_eval::{HostEffectOutcome, HostExterns, HostValue};
 use hibana_native::TargetOs;
 use hibana_span::{Error, R};
@@ -273,7 +274,118 @@ pub fn default_host_externs_with_args(
         }
     });
 
+    host.register_effect("Http::send", |args| {
+        let [req_val] = args else {
+            return Err("Http::send には (Request) が必要です".into());
+        };
+        let req = match host_to_http_request(req_val) {
+            Ok(r) => r,
+            Err(msg) => return Ok(host_result_err(msg)),
+        };
+        match send_http(&req) {
+            Ok(resp) => Ok(host_result_ok(http_response_to_host(resp))),
+            Err(msg) => Ok(host_result_err(msg)),
+        }
+    });
+
     host
+}
+
+fn struct_field<'a>(
+    entries: &'a [(String, HostValue)],
+    name: &str,
+) -> Result<&'a HostValue, String> {
+    entries
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v)
+        .ok_or_else(|| format!("Request のフィールド `{name}` が見つかりません"))
+}
+
+fn host_to_http_request(val: &HostValue) -> Result<HttpRequest, String> {
+    let HostValue::Struct(entries) = val else {
+        return Err("Http::send の引数は Request 構造体が必要です".into());
+    };
+    let method = match struct_field(entries, "method")? {
+        HostValue::Enum { variant_index, .. } => match variant_index {
+            0 => "GET",
+            1 => "HEAD",
+            2 => "POST",
+            3 => "PUT",
+            4 => "DELETE",
+            5 => "PATCH",
+            6 => "OPTIONS",
+            other => return Err(format!("未知の Method バリアントです: {other}")),
+        }
+        .to_string(),
+        _ => return Err("Request.method は Method 列挙体が必要です".into()),
+    };
+    let HostValue::Str(url) = struct_field(entries, "url")? else {
+        return Err("Request.url は String が必要です".into());
+    };
+    let HostValue::Vec(raw_headers) = struct_field(entries, "headers")? else {
+        return Err("Request.headers は Vec<Header> が必要です".into());
+    };
+    let mut headers = Vec::with_capacity(raw_headers.len());
+    for item in raw_headers {
+        let HostValue::Struct(hents) = item else {
+            return Err("Header 要素が構造体ではありません".into());
+        };
+        let HostValue::Str(hname) = struct_field(hents, "name")? else {
+            return Err("Header.name は String が必要です".into());
+        };
+        let HostValue::Str(hval) = struct_field(hents, "value")? else {
+            return Err("Header.value は String が必要です".into());
+        };
+        headers.push((hname.clone(), hval.clone()));
+    }
+    let HostValue::Vec(raw_body) = struct_field(entries, "body")? else {
+        return Err("Request.body は Vec<Byte> が必要です".into());
+    };
+    let body = host_vec_to_bytes(raw_body)?;
+    let HostValue::Int(timeout_ms) = struct_field(entries, "timeout_ms")? else {
+        return Err("Request.timeout_ms は int が必要です".into());
+    };
+    let HostValue::Bool(follow_redirects) = struct_field(entries, "follow_redirects")? else {
+        return Err("Request.follow_redirects は bool が必要です".into());
+    };
+    let HostValue::Int(max_redirects) = struct_field(entries, "max_redirects")? else {
+        return Err("Request.max_redirects は int が必要です".into());
+    };
+    let HostValue::Bool(insecure_skip_verify) = struct_field(entries, "insecure_skip_verify")?
+    else {
+        return Err("Request.insecure_skip_verify は bool が必要です".into());
+    };
+    Ok(HttpRequest {
+        method,
+        url: url.clone(),
+        headers,
+        body,
+        timeout_ms: (*timeout_ms).max(0) as u64,
+        follow_redirects: *follow_redirects,
+        max_redirects: (*max_redirects).max(0) as usize,
+        insecure_skip_verify: *insecure_skip_verify,
+    })
+}
+
+fn http_response_to_host(resp: crate::net::HttpResponse) -> HostValue {
+    let headers = HostValue::Vec(
+        resp.headers
+            .into_iter()
+            .map(|(name, value)| {
+                HostValue::Struct(vec![
+                    ("name".into(), HostValue::Str(name)),
+                    ("value".into(), HostValue::Str(value)),
+                ])
+            })
+            .collect(),
+    );
+    HostValue::Struct(vec![
+        ("status".into(), HostValue::Int(i64::from(resp.status))),
+        ("url".into(), HostValue::Str(resp.url)),
+        ("headers".into(), headers),
+        ("body".into(), bytes_to_host_vec(&resp.body)),
+    ])
 }
 
 fn host_option_none() -> HostValue {

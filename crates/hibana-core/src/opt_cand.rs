@@ -118,6 +118,8 @@ fn is_inline_safe_expr(
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntBitNot(x)
+        | ExprKind::IntU8Mask(x)
         | ExprKind::FloatNeg(x)
         | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
@@ -137,6 +139,7 @@ fn is_inline_safe_expr(
         | ExprKind::StrLen(x)
         | ExprKind::FieldGet { base: x, .. } => is_inline_safe_expr(x, assigned, callees),
         ExprKind::IntBin { lhs: a, rhs: b, .. }
+        | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
         | ExprKind::FloatBin { lhs: a, rhs: b, .. }
         | ExprKind::IntPow { lhs: a, rhs: b, .. }
         | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -213,6 +216,7 @@ fn is_inline_safe_expr(
         | ExprKind::RefGet(_)
         | ExprKind::RefSet { .. }
         | ExprKind::CallExtern { .. }
+        | ExprKind::NativeSys { .. }
         | ExprKind::AsyncSleep(_)
         | ExprKind::AsyncYield
         | ExprKind::ParallelAll { .. }

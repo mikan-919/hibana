@@ -277,6 +277,8 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
             ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::AsyncYield => {}
             ExprKind::IntCast { expr: x, .. }
             | ExprKind::IntNeg { expr: x, .. }
+            | ExprKind::IntBitNot(x)
+            | ExprKind::IntU8Mask(x)
             | ExprKind::FloatNeg(x)
             | ExprKind::Not(x)
             | ExprKind::ToString(x)
@@ -303,6 +305,7 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
             | ExprKind::Exit { value: x, .. }
             | ExprKind::Panic(x) => self.predeclare_expr_locals(x),
             ExprKind::IntBin { lhs: a, rhs: b, .. }
+            | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
             | ExprKind::FloatBin { lhs: a, rhs: b, .. }
             | ExprKind::IntPow { lhs: a, rhs: b, .. }
             | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -351,7 +354,8 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
             | ExprKind::EnumLit { fields: xs, .. }
             | ExprKind::CallDirect { args: xs, .. }
             | ExprKind::CallExtern { args: xs, .. }
-            | ExprKind::Perform { args: xs, .. } => {
+            | ExprKind::Perform { args: xs, .. }
+            | ExprKind::NativeSys { args: xs, .. } => {
                 for x in xs {
                     self.predeclare_expr_locals(x);
                 }

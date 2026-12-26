@@ -124,6 +124,7 @@ pub(crate) struct LowerCtx {
     pub(crate) build_trait: Option<TraitId>,
     pub(crate) fs_trait: Option<TraitId>,
     pub(crate) env_trait: Option<TraitId>,
+    pub(crate) http_trait: Option<TraitId>,
 
     pub(crate) cur_mod: ModuleId,
     pub(crate) in_self_ty_context: bool,
@@ -195,6 +196,7 @@ impl LowerCtx {
             build_trait: None,
             fs_trait: None,
             env_trait: None,
+            http_trait: None,
             cur_mod: ENTRY_MODULE,
             in_self_ty_context: false,
             type_params_scope: HashMap::new(),

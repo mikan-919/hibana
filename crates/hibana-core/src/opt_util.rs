@@ -27,6 +27,8 @@ fn expr_cost(expr: &Expr) -> usize {
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntBitNot(x)
+        | ExprKind::IntU8Mask(x)
         | ExprKind::FloatNeg(x)
         | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
@@ -52,6 +54,7 @@ fn expr_cost(expr: &Expr) -> usize {
         | ExprKind::Exit { value: x, .. }
         | ExprKind::Panic(x) => expr_cost(x),
         ExprKind::IntBin { lhs: a, rhs: b, .. }
+        | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
         | ExprKind::FloatBin { lhs: a, rhs: b, .. }
         | ExprKind::IntPow { lhs: a, rhs: b, .. }
         | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -93,7 +96,8 @@ fn expr_cost(expr: &Expr) -> usize {
         | ExprKind::EnumLit { fields: xs, .. }
         | ExprKind::CallDirect { args: xs, .. }
         | ExprKind::CallExtern { args: xs, .. }
-        | ExprKind::Perform { args: xs, .. } => xs.iter().map(expr_cost).sum(),
+        | ExprKind::Perform { args: xs, .. }
+        | ExprKind::NativeSys { args: xs, .. } => xs.iter().map(expr_cost).sum(),
         ExprKind::CallIndirect { callee, args } => {
             expr_cost(callee) + args.iter().map(expr_cost).sum::<usize>()
         }
@@ -175,6 +179,8 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntBitNot(x)
+        | ExprKind::IntU8Mask(x)
         | ExprKind::FloatNeg(x)
         | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
@@ -200,6 +206,7 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
         | ExprKind::Exit { value: x, .. }
         | ExprKind::Panic(x) => max_local_in_expr(x, m),
         ExprKind::IntBin { lhs: a, rhs: b, .. }
+        | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
         | ExprKind::FloatBin { lhs: a, rhs: b, .. }
         | ExprKind::IntPow { lhs: a, rhs: b, .. }
         | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -248,7 +255,8 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
         | ExprKind::EnumLit { fields: xs, .. }
         | ExprKind::CallDirect { args: xs, .. }
         | ExprKind::CallExtern { args: xs, .. }
-        | ExprKind::Perform { args: xs, .. } => {
+        | ExprKind::Perform { args: xs, .. }
+        | ExprKind::NativeSys { args: xs, .. } => {
             for x in xs {
                 max_local_in_expr(x, m);
             }
@@ -402,6 +410,13 @@ fn rename_expr_locals(
         },
         ExprKind::FloatNeg(x) => ExprKind::FloatNeg(Box::new(rename_expr_locals(x, map, alloc))),
         ExprKind::Not(x) => ExprKind::Not(Box::new(rename_expr_locals(x, map, alloc))),
+        ExprKind::IntBitNot(x) => ExprKind::IntBitNot(Box::new(rename_expr_locals(x, map, alloc))),
+        ExprKind::IntU8Mask(x) => ExprKind::IntU8Mask(Box::new(rename_expr_locals(x, map, alloc))),
+        ExprKind::IntBitBin { op, lhs, rhs } => ExprKind::IntBitBin {
+            op: *op,
+            lhs: Box::new(rename_expr_locals(lhs, map, alloc)),
+            rhs: Box::new(rename_expr_locals(rhs, map, alloc)),
+        },
         ExprKind::IntBin {
             op,
             lhs,
@@ -724,6 +739,8 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntToFloat(x)
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntBitNot(x)
+        | ExprKind::IntU8Mask(x)
         | ExprKind::FloatNeg(x)
         | ExprKind::FloatAbs(x)
         | ExprKind::Not(x)
@@ -749,6 +766,7 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
         | ExprKind::Exit { value: x, .. }
         | ExprKind::Panic(x) => collect_used_locals_expr(x, used),
         ExprKind::IntBin { lhs: a, rhs: b, .. }
+        | ExprKind::IntBitBin { lhs: a, rhs: b, .. }
         | ExprKind::FloatBin { lhs: a, rhs: b, .. }
         | ExprKind::IntPow { lhs: a, rhs: b, .. }
         | ExprKind::FloatPow { lhs: a, rhs: b }
@@ -797,7 +815,8 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
         | ExprKind::EnumLit { fields: xs, .. }
         | ExprKind::CallDirect { args: xs, .. }
         | ExprKind::CallExtern { args: xs, .. }
-        | ExprKind::Perform { args: xs, .. } => {
+        | ExprKind::Perform { args: xs, .. }
+        | ExprKind::NativeSys { args: xs, .. } => {
             for x in xs {
                 collect_used_locals_expr(x, used);
             }

@@ -9,6 +9,9 @@ mod loader;
 mod lower;
 mod stdlib;
 mod stdlib_collections;
+mod stdlib_crypto;
+mod stdlib_http;
+mod stdlib_url;
 
 /// 単一の Surface AST を名前解決・脱糖して HIR へ変換する（インメモリ単一ファイル用、`use std` は自動利用可能）。
 pub fn lower_program(surface: &hibana_syntax::Program) -> R<HirProgram> {
@@ -18,6 +21,11 @@ pub fn lower_program(surface: &hibana_syntax::Program) -> R<HirProgram> {
 /// エントリファイル文字列と基準ディレクトリ（`use foo::bar` の解決基準）から全モジュールを読み込み、HIR へ変換する。
 pub fn load_and_lower(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram> {
     loader::load_and_lower_str(entry_src, base_dir)
+}
+
+/// コンパイラ内蔵ランタイムモジュール文字列を `is_builtin_lib = true` として HIR へ変換する。
+pub fn load_and_lower_builtin_runtime(src: &str) -> R<HirProgram> {
+    loader::load_and_lower_builtin_runtime_str(src)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,6 +98,7 @@ pub struct HirProgram {
     pub build_trait: Option<TraitId>,
     pub fs_trait: Option<TraitId>,
     pub env_trait: Option<TraitId>,
+    pub http_trait: Option<TraitId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,6 +391,43 @@ pub enum HirStmt {
     Expr(HirExpr),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HirBitOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    ShrU,
+    Sar,
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HirNativeSysOp {
+    BufU64New,
+    BufU64Get,
+    BufU64Set,
+    BufU8New,
+    BufU8Get,
+    BufU8Set,
+    BufU8ToVec,
+    VecU8At,
+    VecU8Slice,
+    VecU8Concat,
+    LinuxGetRandom,
+    LinuxUnixTime,
+    LinuxReadFile,
+    LinuxEnvVar,
+    LinuxUdpQuery,
+    LinuxTcpConnect,
+    LinuxTcpWrite,
+    LinuxTcpRead,
+    LinuxTcpClose,
+    WinHttpRaw,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuiltinCall {
     Len,
@@ -405,6 +451,10 @@ pub enum BuiltinCall {
     StrToUtf8Bytes,
     StrFromUtf8Bytes,
     IntToFloat,
+    IntBitBin(HirBitOp),
+    IntBitNot,
+    IntU8Mask,
+    NativeSys(HirNativeSysOp),
     FloatAbs,
     FloatSqrt,
     FloatFloor,

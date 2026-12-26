@@ -263,6 +263,20 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                     self.b.mov(res, r);
                     self.b.jmp(done_blk);
                 }
+                "Http::send" if avs.len() == 1 => {
+                    if let Some(nh_fid) = self.m.program.native_http_handler {
+                        let nh_sym = self.m.fn_syms[&nh_fid];
+                        let mut call_args = vec![avs[0]];
+                        if self.m.program.func(nh_fid).is_some_and(|f| f.takes_ctx) {
+                            call_args.push(self.b.rodata_addr(crate::layout::ROOT_CONSOLE_CTX_OFF));
+                        }
+                        let r = self.b.call_gpr(nh_sym, call_args);
+                        self.b.mov(res, r);
+                        self.b.jmp(done_blk);
+                    } else {
+                        self.emit_trap_msg(self.m.pool.msg_unhandled_op, line);
+                    }
+                }
                 _ => self.emit_trap_msg(self.m.pool.msg_unhandled_op, line),
             }
         } else {

@@ -4,6 +4,8 @@
 
 pub mod build_host;
 pub mod instruction;
+mod native_http;
+pub mod net;
 pub mod wasm_boundary;
 
 pub use build_host::{
@@ -162,10 +164,11 @@ pub fn to_native_with_stats(
     base_dir: Option<&Path>,
     target_os: TargetOs,
 ) -> R<(Vec<u8>, NativeCompileStats)> {
-    let core = compile_to_core_with_dir(src, base_dir)?;
+    let mut core = compile_to_core_with_dir(src, base_dir)?;
     if core.entry.is_none() {
         return Err(Error::new("main 関数がありません"));
     }
+    native_http::attach_native_http_runtime(&mut core, target_os)?;
     hibana_native::emit_native_with_stats(&core, target_os)
 }
 

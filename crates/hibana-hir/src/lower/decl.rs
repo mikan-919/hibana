@@ -654,6 +654,7 @@ impl LowerCtx {
             build_trait: self.build_trait,
             fs_trait: self.fs_trait,
             env_trait: self.env_trait,
+            http_trait: self.http_trait,
         })
     }
 

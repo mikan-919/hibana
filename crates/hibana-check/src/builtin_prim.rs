@@ -3,8 +3,8 @@
 use crate::mono::{CheckedExpr, FnChecker};
 use crate::smt::SymTerm;
 use crate::ty::Ty;
-use hibana_core::{CmpOp, Expr, ExprKind, IntRep, PhysicalRep};
-use hibana_hir::{BuiltinCall, HirExpr, HirExprKind};
+use hibana_core::{CmpOp, Expr, ExprKind, IntBitOp, IntRep, PhysicalRep};
+use hibana_hir::{BuiltinCall, HirBitOp, HirExpr, HirExprKind};
 use hibana_span::{R, Span};
 use std::rc::Rc;
 
@@ -435,6 +435,89 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ),
                     ty: Ty::Int,
                     sym: self.g.fresh_opaque(),
+                })
+            }
+            BuiltinCall::IntBitBin(bop) => {
+                if args.len() != 2 {
+                    return self.g.err("ビット演算の引数は 2 個です", span);
+                }
+                let ca = self.check_expr(&args[0], Some(&Ty::Int))?;
+                let a_core =
+                    self.coerce_to(ca, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), args[0].span)?;
+                let cb = self.check_expr(&args[1], Some(&Ty::Int))?;
+                let b_core =
+                    self.coerce_to(cb, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), args[1].span)?;
+                let core_op = match bop {
+                    HirBitOp::And => IntBitOp::And,
+                    HirBitOp::Or => IntBitOp::Or,
+                    HirBitOp::Xor => IntBitOp::Xor,
+                    HirBitOp::Shl => IntBitOp::Shl,
+                    HirBitOp::ShrU => IntBitOp::ShrU,
+                    HirBitOp::Sar => IntBitOp::Sar,
+                    HirBitOp::WrappingAdd => IntBitOp::WrappingAdd,
+                    HirBitOp::WrappingSub => IntBitOp::WrappingSub,
+                    HirBitOp::WrappingMul => IntBitOp::WrappingMul,
+                };
+                Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::IntBitBin {
+                            op: core_op,
+                            lhs: Box::new(a_core),
+                            rhs: Box::new(b_core),
+                        },
+                        PhysicalRep::Int(IntRep::Int64),
+                        span,
+                    ),
+                    ty: Ty::Int,
+                    sym: self.g.fresh_opaque(),
+                })
+            }
+            BuiltinCall::IntBitNot => {
+                if args.len() != 1 {
+                    return self.g.err("bit_not の引数は 1 個です", span);
+                }
+                let ca = self.check_expr(&args[0], Some(&Ty::Int))?;
+                let a_core =
+                    self.coerce_to(ca, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), args[0].span)?;
+                Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::IntBitNot(Box::new(a_core)),
+                        PhysicalRep::Int(IntRep::Int64),
+                        span,
+                    ),
+                    ty: Ty::Int,
+                    sym: self.g.fresh_opaque(),
+                })
+            }
+            BuiltinCall::IntU8Mask => {
+                if args.len() != 1 {
+                    return self.g.err("u8_mask の引数は 1 個です", span);
+                }
+                let ca = self.check_expr(&args[0], Some(&Ty::Int))?;
+                let a_core =
+                    self.coerce_to(ca, &Ty::Int, &PhysicalRep::Int(IntRep::Int64), args[0].span)?;
+                let b = self.g.fresh_sym_var();
+                let byte_ty = Ty::Refine {
+                    base: Box::new(Ty::Int),
+                    binder: b,
+                    pred: SymTerm::and(
+                        SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), SymTerm::Var(b)),
+                        SymTerm::cmp(CmpOp::Le, SymTerm::Var(b), SymTerm::Int(255)),
+                    ),
+                };
+                let sym = self.g.fresh_opaque();
+                self.facts
+                    .push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), sym.clone()));
+                self.facts
+                    .push(SymTerm::cmp(CmpOp::Le, sym.clone(), SymTerm::Int(255)));
+                Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::IntU8Mask(Box::new(a_core)),
+                        PhysicalRep::Int(IntRep::UInt8),
+                        span,
+                    ),
+                    ty: byte_ty,
+                    sym,
                 })
             }
             _ => unreachable!("handled in check_builtin"),

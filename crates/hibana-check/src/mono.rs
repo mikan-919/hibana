@@ -127,6 +127,7 @@ pub fn check_and_lower_with_options(
             entry: entry_core_fn,
             tests: core_tests,
             entry_provides_console: true,
+            native_http_handler: None,
         },
         top_fn_map,
     ))
@@ -159,7 +160,8 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                         opts.allow_host_build && cx.hir.build_trait == Some(TraitId(eff.trait_id));
                     let is_env_fs_cap = opts.allow_host_env_fs
                         && (cx.hir.fs_trait == Some(TraitId(eff.trait_id))
-                            || cx.hir.env_trait == Some(TraitId(eff.trait_id)));
+                            || cx.hir.env_trait == Some(TraitId(eff.trait_id))
+                            || cx.hir.http_trait == Some(TraitId(eff.trait_id)));
                     let is_fail_cap = eff.trait_id == BUILTIN_FAIL_TRAIT.0;
                     if eff.trait_id != BUILTIN_CONSOLE_TRAIT.0
                         && eff.trait_id != BUILTIN_STDERR_TRAIT.0
@@ -226,6 +228,12 @@ fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -
                     if let Some(et) = cx.hir.env_trait {
                         root_effs.insert(EffectInst {
                             trait_id: et.0,
+                            type_args: Vec::new(),
+                        });
+                    }
+                    if let Some(ht) = cx.hir.http_trait {
+                        root_effs.insert(EffectInst {
+                            trait_id: ht.0,
                             type_args: Vec::new(),
                         });
                     }
@@ -723,6 +731,41 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
 impl<'a> GlobalCtx<'a> {
     /// 再帰構造体の物理表現変換関数を合成・メモ化して呼び出す（`List<Byte>` → `List<int>` 等の無限展開防止）。
+    fn push_unary_coerce_fn(
+        &mut self,
+        (fid, name, arg): (FnId, String, LocalId),
+        (from_rep, to_rep): (PhysicalRep, PhysicalRep),
+        tail_kind: ExprKind,
+        expr: Expr,
+        span: Span,
+    ) -> Expr {
+        self.core_functions.push(Function {
+            id: fid,
+            name,
+            params: vec![Param {
+                id: arg,
+                name: "$v".into(),
+                rep: from_rep,
+            }],
+            ret: to_rep.clone(),
+            takes_ctx: false,
+            body: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(Expr::new(tail_kind, to_rep.clone(), span))),
+                rep: to_rep.clone(),
+            },
+            span,
+        });
+        Expr::new(
+            ExprKind::CallDirect {
+                callee: fid,
+                args: vec![expr],
+            },
+            to_rep,
+            span,
+        )
+    }
+
     pub(crate) fn coerce_struct_via_helper(
         &mut self,
         expr: Expr,
@@ -765,36 +808,14 @@ impl<'a> GlobalCtx<'a> {
             );
             fields.push(self.coerce_expr_rep(fg, trep, span));
         }
-        self.core_functions.push(Function {
-            id: fid,
-            name: format!("$coerce_struct_{}_{}", fsid.0, tsid.0),
-            params: vec![Param {
-                id: arg,
-                name: "$s".into(),
-                rep: from_rep,
-            }],
-            ret: to_rep.clone(),
-            takes_ctx: false,
-            body: Block {
-                stmts: Vec::new(),
-                tail: Some(Box::new(Expr::new(
-                    ExprKind::StructLit {
-                        struct_id: tsid,
-                        fields,
-                    },
-                    to_rep.clone(),
-                    span,
-                ))),
-                rep: to_rep.clone(),
+        self.push_unary_coerce_fn(
+            (fid, format!("$coerce_struct_{}_{}", fsid.0, tsid.0), arg),
+            (from_rep, to_rep),
+            ExprKind::StructLit {
+                struct_id: tsid,
+                fields,
             },
-            span,
-        });
-        Expr::new(
-            ExprKind::CallDirect {
-                callee: fid,
-                args: vec![expr],
-            },
-            to_rep,
+            expr,
             span,
         )
     }
@@ -857,38 +878,17 @@ impl<'a> GlobalCtx<'a> {
                 },
             });
         }
-        self.core_functions.push(Function {
-            id: fid,
-            name: format!("$coerce_enum_{}_{}", feid.0, teid.0),
-            params: vec![Param {
-                id: arg,
-                name: "$e".into(),
-                rep: from_rep.clone(),
-            }],
-            ret: to_rep.clone(),
-            takes_ctx: false,
-            body: Block {
-                stmts: Vec::new(),
-                tail: Some(Box::new(Expr::new(
-                    ExprKind::SwitchTag {
-                        scrutinee: Box::new(Expr::new(ExprKind::Local(arg), from_rep, span)),
-                        enum_id: feid,
-                        arms,
-                        default: None,
-                    },
-                    to_rep.clone(),
-                    span,
-                ))),
-                rep: to_rep.clone(),
+        let scrutinee = Box::new(Expr::new(ExprKind::Local(arg), from_rep.clone(), span));
+        self.push_unary_coerce_fn(
+            (fid, format!("$coerce_enum_{}_{}", feid.0, teid.0), arg),
+            (from_rep, to_rep),
+            ExprKind::SwitchTag {
+                scrutinee,
+                enum_id: feid,
+                arms,
+                default: None,
             },
-            span,
-        });
-        Expr::new(
-            ExprKind::CallDirect {
-                callee: fid,
-                args: vec![expr],
-            },
-            to_rep,
+            expr,
             span,
         )
     }

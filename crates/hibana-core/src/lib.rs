@@ -6,6 +6,7 @@
 
 use hibana_span::Span;
 
+pub mod merge;
 pub mod opt;
 mod opt_cand;
 mod opt_util;
@@ -51,6 +52,9 @@ pub const CONSOLE_PRINTLN_OP: &str = "Console::println";
 
 /// 標準エラー出力ケイパビリティ `Stderr::eprintln` の操作名。
 pub const STDERR_EPRINTLN_OP: &str = "Stderr::eprintln";
+
+/// 標準 HTTP/HTTPS クライアントケイパビリティ `Http::send` の操作名。
+pub const HTTP_SEND_OP: &str = "Http::send";
 
 /// 整数の物理表現幅。Z3 区間証明の結果から確定する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -150,6 +154,45 @@ pub enum IntBinOp {
     Rem,
 }
 
+/// 64bit ビット演算およびオーバーフロートラップなし循環算術演算子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntBitOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    ShrU,
+    Sar,
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+}
+
+/// ネイティブ内蔵 HTTP/TLS ランタイム専用の低水準バッファ・OS システムコール操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NativeSysOp {
+    BufU64New,
+    BufU64Get,
+    BufU64Set,
+    BufU8New,
+    BufU8Get,
+    BufU8Set,
+    BufU8ToVec,
+    VecU8At,
+    VecU8Slice,
+    VecU8Concat,
+    LinuxGetRandom,
+    LinuxUnixTime,
+    LinuxReadFile,
+    LinuxEnvVar,
+    LinuxUdpQuery,
+    LinuxTcpConnect,
+    LinuxTcpWrite,
+    LinuxTcpRead,
+    LinuxTcpClose,
+    WinHttpRaw,
+}
+
 /// 浮動小数点二項演算子（IEEE 754 `f64`、非有限結果は実行時エラー）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FloatBinOp {
@@ -245,6 +288,8 @@ pub struct Program {
     pub tests: Vec<(String, FnId)>,
     /// `main` が標準ハンドラ `Console` を提供されて起動するか。
     pub entry_provides_console: bool,
+    /// ネイティブターゲット向けの基底 `Http::send` 実装関数（リンク済みの場合）。
+    pub native_http_handler: Option<FnId>,
 }
 
 impl Program {
@@ -378,6 +423,22 @@ pub enum ExprKind {
         rhs: Box<Expr>,
         operand_rep: IntRep,
         mode: OverflowMode,
+    },
+    /// 64bit ビット演算・循環整数二項演算。
+    IntBitBin {
+        op: IntBitOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// 64bit ビット反転 `!x`。
+    IntBitNot(Box<Expr>),
+    /// 下位 8bit マスク `x & 0xFF -> UInt8`。
+    IntU8Mask(Box<Expr>),
+    /// ネイティブ内蔵ランタイム専用の低水準操作。
+    NativeSys {
+        op: NativeSysOp,
+        args: Vec<Expr>,
+        aux_enum_id: Option<EnumId>,
     },
     /// 浮動小数点二項算術演算。
     FloatBin {

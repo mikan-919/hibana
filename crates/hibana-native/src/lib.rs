@@ -13,12 +13,15 @@ mod lir_build;
 mod lower;
 mod lower_expr;
 mod lower_ops;
+mod lower_sys;
 mod os_entry;
 pub mod pe;
 pub mod regalloc;
 mod runtime;
 mod runtime_dtoa;
 mod runtime_io;
+mod runtime_net_linux;
+mod runtime_net_win;
 mod runtime_num;
 mod runtime_show;
 mod runtime_v04;
@@ -36,10 +39,12 @@ use hibana_span::{Error, R};
 use lir::GlobalSlot;
 use lower::{LowerFnCtx, LowerModuleCtx, build_entry_wrapper};
 use os_entry::emit_os_primitives;
-use pe::build_windows_pe64;
+use pe::build_windows_pe64_with_opts;
 use regalloc::allocate_registers;
 use runtime::build_core_runtime_funcs;
 use runtime_io::build_io_runtime_funcs;
+use runtime_net_linux::build_linux_net_runtime_funcs;
+use runtime_net_win::build_win_net_runtime_funcs;
 use runtime_num::build_numeric_runtime_funcs;
 use verify::verify_allocation;
 use x86::CodeBuf;
@@ -88,13 +93,20 @@ pub fn emit_native_with_stats(
     }
 
     // 2. ABI 非依存 LIR ランタイム補助関数群を合流
+    let needs_net = program.native_http_handler.is_some();
     build_core_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs);
     build_numeric_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs);
     build_io_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs);
+    if needs_net {
+        match target {
+            TargetOs::LinuxX64 => build_linux_net_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs),
+            TargetOs::WindowsX64 => build_win_net_runtime_funcs(&m.syms, &m.pool, &mut lir_funcs),
+        }
+    }
 
     // 3. OS 固有極小プリミティブ出力 + 全 LIR 関数の Linear Scan 割り当て -> 独立自己検算 -> x86-64 機械語生成
     let mut code = CodeBuf::new();
-    let entry_off = emit_os_primitives(&mut code, target, &m.syms);
+    let entry_off = emit_os_primitives(&mut code, target, &m.syms, needs_net);
 
     let mut stats = NativeCompileStats::default();
     for lfn in &lir_funcs {
@@ -114,9 +126,13 @@ pub fn emit_native_with_stats(
         TargetOs::LinuxX64 => {
             build_linux_elf64(code, entry_off, &rodata, GlobalSlot::DATA_SECTION_SIZE)
         }
-        TargetOs::WindowsX64 => {
-            build_windows_pe64(code, entry_off, &rodata, GlobalSlot::DATA_SECTION_SIZE)
-        }
+        TargetOs::WindowsX64 => build_windows_pe64_with_opts(
+            code,
+            entry_off,
+            &rodata,
+            GlobalSlot::DATA_SECTION_SIZE,
+            needs_net,
+        ),
     };
     stats.binary_bytes = binary.len();
 

@@ -175,6 +175,7 @@ fn int53_number_unboxing_vs_int64_bigint_and_uint8array() {
         entry: Some(FnId(0)),
         tests: Vec::new(),
         entry_provides_console: true,
+        native_http_handler: None,
     };
 
     let js = hibana_js::emit_js(&prog).unwrap();
@@ -247,6 +248,7 @@ fn int64_overflow_stops_identically_in_eval_and_nodejs() {
         entry: Some(FnId(0)),
         tests: Vec::new(),
         entry_provides_console: true,
+        native_http_handler: None,
     };
 
     let eval_err = hibana_eval::eval_program(&prog).unwrap_err();
@@ -457,6 +459,7 @@ fn with_console_interception_and_exit_abort_parity() {
         entry: Some(FnId(0)),
         tests: Vec::new(),
         entry_provides_console: true,
+        native_http_handler: None,
     };
 
     let eval_out = hibana_eval::eval_program(&prog).unwrap();
@@ -609,6 +612,7 @@ fn enum_switch_tag_and_deep_eq_parity() {
         entry: Some(FnId(0)),
         tests: Vec::new(),
         entry_provides_console: true,
+        native_http_handler: None,
     };
 
     let eval_out = hibana_eval::eval_program(&prog).unwrap();

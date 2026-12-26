@@ -140,6 +140,30 @@ pub(crate) fn value_to_host(
             }
             Ok(HostValue::Struct(out))
         }
+        (
+            Value::Enum {
+                enum_id,
+                variant_index,
+                fields,
+            },
+            PhysicalRep::Enum(_),
+        ) => {
+            let def = program
+                .enum_def(*enum_id)
+                .ok_or_else(|| Error::new("未定義の列挙型 ID").at(span))?;
+            let vdef = def
+                .variants
+                .get(*variant_index)
+                .ok_or_else(|| Error::new("バリアント番号が範囲外です").at(span))?;
+            let mut out = Vec::with_capacity(fields.len());
+            for (v, frep) in fields.iter().zip(&vdef.fields) {
+                out.push(value_to_host(program, v, frep, span)?);
+            }
+            Ok(HostValue::Enum {
+                variant_index: *variant_index,
+                fields: out,
+            })
+        }
         _ => Err(Error::new("extern 境界で未対応の引数型です").at(span)),
     }
 }

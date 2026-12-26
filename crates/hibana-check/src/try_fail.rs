@@ -67,6 +67,8 @@ fn expr_may_perform_fail_op(e: &Expr, target_op: &EffectOpId) -> bool {
         }
         ExprKind::IntCast { expr: x, .. }
         | ExprKind::IntNeg { expr: x, .. }
+        | ExprKind::IntBitNot(x)
+        | ExprKind::IntU8Mask(x)
         | ExprKind::IntToFloat(x)
         | ExprKind::FloatNeg(x)
         | ExprKind::FloatAbs(x)
@@ -92,6 +94,7 @@ fn expr_may_perform_fail_op(e: &Expr, target_op: &EffectOpId) -> bool {
         | ExprKind::Panic(x)
         | ExprKind::Exit { value: x, .. } => expr_may_perform_fail_op(x, target_op),
         ExprKind::IntBin { lhs, rhs, .. }
+        | ExprKind::IntBitBin { lhs, rhs, .. }
         | ExprKind::IntPow { lhs, rhs, .. }
         | ExprKind::IntCmp { lhs, rhs, .. }
         | ExprKind::FloatBin { lhs, rhs, .. }
@@ -146,7 +149,8 @@ fn expr_may_perform_fail_op(e: &Expr, target_op: &EffectOpId) -> bool {
         ExprKind::VecLit { elems: xs, .. }
         | ExprKind::StructLit { fields: xs, .. }
         | ExprKind::EnumLit { fields: xs, .. }
-        | ExprKind::CallExtern { args: xs, .. } => {
+        | ExprKind::CallExtern { args: xs, .. }
+        | ExprKind::NativeSys { args: xs, .. } => {
             xs.iter().any(|x| expr_may_perform_fail_op(x, target_op))
         }
         ExprKind::If {

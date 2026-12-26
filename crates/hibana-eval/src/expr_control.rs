@@ -250,6 +250,10 @@ impl<'a> Evaluator<'a> {
                 }
                 other => Ok(other),
             },
+            ExprKind::NativeSys { .. } => Err(Error::new(
+                "ネイティブ専用内部プリミティブはインタプリタでは実行できません",
+            )
+            .at(span)),
             _ => unreachable!(),
         }
     }
