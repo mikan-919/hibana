@@ -92,6 +92,9 @@ pub fn check_and_lower_with_options(
     let mut entry_core_fn = None;
     let mut top_fn_map = HashMap::new();
     for f in &hir.functions {
+        if f.is_spec_only {
+            continue;
+        }
         if f.type_params.is_empty() && f.effect_params.is_empty() {
             let sig = cx.ensure_mono_fn(f.id, &[], &[], f.span)?;
             top_fn_map.insert(f.id, sig.core_id);

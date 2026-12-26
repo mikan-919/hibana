@@ -128,6 +128,9 @@ pub(crate) struct LowerCtx {
 
     pub(crate) cur_mod: ModuleId,
     pub(crate) in_self_ty_context: bool,
+    pub(crate) in_verify_block: bool,
+    pub(crate) spec_only_mods: HashSet<ModuleId>,
+    pub(crate) companion_of_mod: HashMap<ModuleId, ModuleId>,
     pub(crate) type_params_scope: HashMap<String, TypeParamId>,
     pub(crate) effect_params_scope: HashMap<String, EffectParamId>,
 
@@ -166,10 +169,18 @@ impl LowerCtx {
         trait_visibility.insert(BUILTIN_STDERR_TRAIT, (ENTRY_MODULE, true));
         let mut mod_prefixes = HashMap::new();
         let mut builtin_lib_mods = HashSet::new();
+        let mut spec_only_mods = HashSet::new();
+        let mut companion_of_mod = HashMap::new();
         for m in modules {
             mod_prefixes.insert(m.id, m.display_prefix.clone());
             if m.is_builtin_lib {
                 builtin_lib_mods.insert(m.id);
+            }
+            if m.is_spec_only {
+                spec_only_mods.insert(m.id);
+            }
+            if let Some(comp) = m.companion_of {
+                companion_of_mod.insert(m.id, comp);
             }
         }
         Self {
@@ -199,6 +210,9 @@ impl LowerCtx {
             http_trait: None,
             cur_mod: ENTRY_MODULE,
             in_self_ty_context: false,
+            in_verify_block: false,
+            spec_only_mods,
+            companion_of_mod,
             type_params_scope: HashMap::new(),
             effect_params_scope: HashMap::new(),
             next_local: 0,
@@ -310,7 +324,8 @@ impl LowerCtx {
             let Some(&tref) = self.exports[&target_id].types.get(name) else {
                 return self.err(format!("未定義の型: {mname}::{name}"), span);
             };
-            if target_id != from_mod && !tref.is_pub() {
+            let is_comp = self.companion_of_mod.get(&from_mod) == Some(&target_id);
+            if target_id != from_mod && !is_comp && !tref.is_pub() {
                 return self.err(format!("型 {mname}::{name} は非公開です"), span);
             }
             return Ok(tref);
@@ -643,5 +658,20 @@ mod tests {
         let ast2 = parse("fn f(x: number) {}").unwrap();
         let err2 = lower_program(&ast2).unwrap_err();
         assert!(err2.msg.contains("number 型は廃止されました"));
+    }
+
+    #[test]
+    fn lowers_verify_assume_assert_and_rejects_outside_assume() {
+        let ast = parse(
+            "fn clamp(x: int, lo: int, hi: int) -> int { x }\nverify 'ok' (x: int, lo: int, hi: int[h -> lo <= h]) {\n    assume(lo <= hi)\n    assert(clamp(x, lo, hi) == x)\n}\n",
+        )
+        .unwrap();
+        let hir = lower_program(&ast).unwrap();
+        assert_eq!(hir.verifies.len(), 1);
+        assert_eq!(hir.verifies[0].params.len(), 3);
+
+        let bad = parse("fn main() { assume(true) }").unwrap();
+        let err = lower_program(&bad).unwrap_err();
+        assert!(err.msg.contains("assume は verify ブロック内でのみ"));
     }
 }

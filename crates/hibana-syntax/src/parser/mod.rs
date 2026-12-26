@@ -340,4 +340,23 @@ fn main() {
         let prog = parse(src).unwrap();
         assert_eq!(prog.items.len(), 1);
     }
+
+    #[test]
+    fn parse_verify_decl_and_dependent_params() {
+        let src = r#"
+verify 'clamp stays within bounds' (x: int, lo: int, hi: int[h -> lo <= h]) {
+    let y = clamp(x, lo, hi)
+    assert(lo <= y && y <= hi)
+}
+
+verify 'zero args' () {
+    assume(true)
+    assert(1 == 1)
+}
+"#;
+        let prog = parse(src).unwrap();
+        assert_eq!(prog.items.len(), 2);
+        assert!(matches!(prog.items[0], Item::Verify(_)));
+        assert!(matches!(prog.items[1], Item::Verify(_)));
+    }
 }

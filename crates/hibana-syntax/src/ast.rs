@@ -59,6 +59,7 @@ pub enum Item {
     Fn(FnDecl),
     Extern(ExternBlockDecl),
     Test(TestDecl),
+    Verify(VerifyDecl),
     Syntax(SyntaxDecl),
     Macro(MacroDecl),
 }
@@ -107,6 +108,14 @@ pub struct MacroDecl {
 pub struct TestDecl {
     pub name: String,
     pub body: TestBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifyDecl {
+    pub name: String,
+    pub params: Vec<(String, SyntaxContext, TypeExpr)>,
+    pub body: Block,
     pub span: Span,
 }
 

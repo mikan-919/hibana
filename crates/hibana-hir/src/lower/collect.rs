@@ -128,6 +128,12 @@ impl LowerCtx {
                             .insert(tid, d.methods.iter().map(|tm| tm.name.clone()).collect());
                     }
                     Item::Capability(d) => {
+                        if m.is_spec_only {
+                            return self.err(
+                                ".spec.hb 仕様ファイル内に capability 宣言は記述できません",
+                                d.span,
+                            );
+                        }
                         if matches!(d.name.as_str(), "Console" | "Stderr" | "Async" | "Fail") {
                             return self.err(
                                 format!("ケイパビリティ {} は組み込みで定義済みです", d.name),
@@ -171,6 +177,21 @@ impl LowerCtx {
                             .insert(tid, d.ops.iter().map(|op| op.name.clone()).collect());
                     }
                     Item::Fn(d) => {
+                        if m.is_spec_only && d.owner_type.is_none() && d.name == "main" {
+                            return self.err(
+                                ".spec.hb 仕様ファイル内に main 関数は定義できません",
+                                d.span,
+                            );
+                        }
+                        if m.is_spec_only
+                            && let Some(reqs) = &d.effects
+                            && !reqs.is_empty()
+                        {
+                            return self.err(
+                                ".spec.hb 仕様ファイル内の関数は純粋計算（with {}）のみ許可されます",
+                                d.span,
+                            );
+                        }
                         if d.is_pub && d.effects.is_none() {
                             return self.err("公開関数には with を明示してください", d.span);
                         }
@@ -192,6 +213,12 @@ impl LowerCtx {
                         }
                     }
                     Item::Extern(eb) => {
+                        if m.is_spec_only {
+                            return self.err(
+                                ".spec.hb 仕様ファイル内に extern 宣言は記述できません",
+                                eb.span,
+                            );
+                        }
                         for ef in &eb.fns {
                             let fid = HirFnId(next_fn);
                             next_fn += 1;
@@ -201,7 +228,11 @@ impl LowerCtx {
                             }
                         }
                     }
-                    Item::Impl(_) | Item::Test(_) | Item::Syntax(_) | Item::Macro(_) => {}
+                    Item::Impl(_)
+                    | Item::Test(_)
+                    | Item::Verify(_)
+                    | Item::Syntax(_)
+                    | Item::Macro(_) => {}
                 }
             }
             self.exports.insert(m.id, exp);
@@ -258,6 +289,51 @@ impl LowerCtx {
 
         for m in modules {
             let mut scope = ModuleImportScope::default();
+            // `<stem>.spec.hb` からは対になる `<stem>.hb` 内の全定義（非公開を含む）をそのまま参照可能にする
+            if let Some(comp_id) = m.companion_of
+                && let Some(comp_exp) = self.exports.get(&comp_id)
+            {
+                for (name, &tref) in &comp_exp.types {
+                    push_unique_by(
+                        &mut scope.imported_types,
+                        name.clone(),
+                        (comp_id, tref),
+                        |a, b| a.1 == b.1,
+                    );
+                }
+                for (name, &(tid, _, arity)) in &comp_exp.traits {
+                    push_unique_by(
+                        &mut scope.imported_traits,
+                        name.clone(),
+                        (comp_id, tid, arity),
+                        |a, b| a.1 == b.1,
+                    );
+                }
+                for (name, &(fid, _)) in &comp_exp.fns {
+                    push_unique_by(
+                        &mut scope.imported_fns,
+                        name.clone(),
+                        (comp_id, fid),
+                        |a, b| a.1 == b.1,
+                    );
+                }
+                for (key, &(fid, _)) in &comp_exp.assoc_fns {
+                    push_unique_by(
+                        &mut scope.imported_assoc_fns,
+                        key.clone(),
+                        (comp_id, fid),
+                        |a, b| a.1 == b.1,
+                    );
+                }
+                for (name, &cref) in &comp_exp.ctors {
+                    push_unique_by(
+                        &mut scope.imported_ctors,
+                        name.clone(),
+                        (comp_id, cref),
+                        |a, b| a.1 == b.1,
+                    );
+                }
+            }
             for (u_idx, u) in m.ast.uses.iter().enumerate() {
                 let target_id = resolved_uses[&(m.id, u_idx)];
                 let target_exp = &self.exports[&target_id];

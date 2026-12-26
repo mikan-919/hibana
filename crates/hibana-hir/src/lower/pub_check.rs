@@ -1,9 +1,12 @@
 //! 公開宣言の非公開型リーク検査および `test` ブロック展開。
 
 use super::{LowerCtx, TypeDefRef};
-use crate::{HirEffectItem, HirFn, HirFnId, HirType, HirTypeKind, HirWithReq, ModuleId};
+use crate::{
+    HirEffectItem, HirFn, HirFnId, HirParam, HirType, HirTypeKind, HirVerify, HirVerifyId,
+    HirWithReq, ModuleId,
+};
 use hibana_span::{R, Span};
-use hibana_syntax::{Block, Stmt, TestBody, TestDecl, TestSuiteEntry};
+use hibana_syntax::{Block, Stmt, TestBody, TestDecl, TestSuiteEntry, VerifyDecl};
 
 impl LowerCtx {
     pub(crate) fn lower_test_decl(
@@ -29,6 +32,7 @@ impl LowerCtx {
                 id: fid,
                 module: mod_id,
                 is_pub: false,
+                is_spec_only: self.spec_only_mods.contains(&mod_id),
                 owner: None,
                 name: format!("$test_{}_{idx}", tests.len()),
                 type_params: Vec::new(),
@@ -44,6 +48,42 @@ impl LowerCtx {
             });
             tests.push((label, mod_id, fid));
         }
+        Ok(())
+    }
+
+    pub(crate) fn lower_verify_decl(
+        &mut self,
+        vd: &VerifyDecl,
+        mod_id: ModuleId,
+        verifies: &mut Vec<HirVerify>,
+    ) -> R<()> {
+        let vid = HirVerifyId(verifies.len() as u32);
+        self.push_scope();
+        let mut params = Vec::with_capacity(vd.params.len());
+        for (pname, pctx, pty) in &vd.params {
+            let hty = self.lower_type(pty)?;
+            let pid = self.bind_local(pname.clone(), *pctx, false);
+            params.push(HirParam {
+                id: pid,
+                name: pname.clone(),
+                ty: hty,
+                span: pty.span,
+            });
+        }
+        let prev_in_verify = self.in_verify_block;
+        self.in_verify_block = true;
+        let body_res = self.lower_block(&vd.body);
+        self.in_verify_block = prev_in_verify;
+        self.pop_scope();
+        let body = body_res?;
+        verifies.push(HirVerify {
+            id: vid,
+            module: mod_id,
+            name: vd.name.clone(),
+            params,
+            body,
+            span: vd.span,
+        });
         Ok(())
     }
 

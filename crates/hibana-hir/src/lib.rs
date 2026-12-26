@@ -23,6 +23,11 @@ pub fn load_and_lower(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram>
     loader::load_and_lower_str(entry_src, base_dir)
 }
 
+/// エントリファイルパスを指定して全モジュール（自動発見される `.spec.hb` コンパニオンを含む）を読み込み、HIR へ変換する。
+pub fn load_and_lower_file(entry_path: &Path, entry_src: &str) -> R<HirProgram> {
+    loader::load_and_lower_path(entry_path, entry_src)
+}
+
 /// コンパイラ内蔵ランタイムモジュール文字列を `is_builtin_lib = true` として HIR へ変換する。
 pub fn load_and_lower_builtin_runtime(src: &str) -> R<HirProgram> {
     loader::load_and_lower_builtin_runtime_str(src)
@@ -58,6 +63,9 @@ pub struct TypeParamId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EffectParamId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HirVerifyId(pub u32);
+
 /// 組み込みの `Console` ケイパビリティ ID（常に `TraitId(0)` に予約）。
 pub const BUILTIN_CONSOLE_TRAIT: TraitId = TraitId(0);
 
@@ -87,6 +95,8 @@ pub struct HirProgram {
     pub entry: Option<HirFnId>,
     /// エントリおよびモジュール内の `test` ケース一覧 `(表示ラベル, 定義モジュール, HirFnId)`。
     pub tests: Vec<(String, ModuleId, HirFnId)>,
+    /// 形式検証 `verify` ブロック一覧。
+    pub verifies: Vec<HirVerify>,
     /// 各モジュールで可視な関数（UFCS 自由関数解決用）: `(ModuleId, 関数名) -> Vec<HirFnId>`。
     pub visible_fns: Vec<(ModuleId, String, Vec<HirFnId>)>,
     /// 組み込み標準ライブラリの `Option<T>` と `Result<T, E>` の EnumId。
@@ -106,6 +116,8 @@ pub struct HirModuleInfo {
     pub id: ModuleId,
     /// エントリモジュールは `""`、`std` は `"std"`、`support/math.hb` は `"math"`。
     pub display_prefix: String,
+    /// `.spec.hb` 仕様専用モジュールかどうか。
+    pub is_spec_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,6 +279,8 @@ pub struct HirFn {
     pub id: HirFnId,
     pub module: ModuleId,
     pub is_pub: bool,
+    /// `.spec.hb` 内定義の仕様補助関数かどうか（証明後は Core IR に残さない）。
+    pub is_spec_only: bool,
     pub owner: Option<AssocOwner>,
     pub name: String,
     pub type_params: Vec<HirTypeParam>,
@@ -274,6 +288,16 @@ pub struct HirFn {
     pub params: Vec<HirParam>,
     pub ret: HirType,
     pub effects: Option<Vec<HirWithReq>>,
+    pub body: HirBlock,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirVerify {
+    pub id: HirVerifyId,
+    pub module: ModuleId,
+    pub name: String,
+    pub params: Vec<HirParam>,
     pub body: HirBlock,
     pub span: Span,
 }
@@ -434,6 +458,8 @@ pub enum BuiltinCall {
     Push,
     SetAt,
     Panic,
+    VerifyAssume,
+    VerifyAssert,
     ToString,
     /// `refine<TargetTy>(value) -> Result<TargetTy, String>`
     Refine(Box<HirType>),

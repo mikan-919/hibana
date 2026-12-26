@@ -29,6 +29,8 @@ const STARTS: &[&str] = &[
     "pub",
     "break",
     "continue",
+    "test",
+    "verify",
 ];
 
 fn tok_str(t: &Token) -> &str {
@@ -263,7 +265,15 @@ pub fn format(src: &str) -> R<String> {
                     pp != "$"
                 } else if pp == "{" {
                     c != "}"
-                } else if c == "}" || bin || prev_bin {
+                } else if c == "}"
+                    || bin
+                    || prev_bin
+                    || (c == "("
+                        && matches!(p.tok, Tok::Str(_))
+                        && prev
+                            .and_then(|pi| pi.checked_sub(1))
+                            .is_some_and(|kpi| tok_str(&toks[kpi]) == "verify"))
+                {
                     true
                 } else {
                     had
@@ -379,6 +389,14 @@ mod tests {
     fn question_continuation_and_compound_assign_format() {
         let src = "fn f(r: Result<int, String>) -> Result<int, String> {\nlet mut x=1\nx+=2\nlet v = r\n? { e -> 'err: ' + e }\nOk(v + x)\n}\n";
         let want = "fn f(r: Result<int, String>) -> Result<int, String> {\n    let mut x = 1\n    x += 2\n    let v = r\n        ? { e -> 'err: ' + e }\n    Ok(v + x)\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn verify_decl_idempotent_format() {
+        let src = "verify  'clamp stays within bounds'  ( x:int , lo:int , hi:int[h -> lo<=h] ){\nassume(lo <= hi)\nlet y=clamp(x,lo,hi)\nassert(lo<=y && y<=hi)\n}\n\nverify 'zero args'(){\nassert(1 + 1 == 2)\n}\n";
+        let want = "verify 'clamp stays within bounds' (x:int, lo:int, hi:int[h -> lo <= h]) {\n    assume(lo <= hi)\n    let y = clamp(x, lo, hi)\n    assert(lo <= y && y <= hi)\n}\n\nverify 'zero args' () {\n    assert(1 + 1 == 2)\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }

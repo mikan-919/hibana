@@ -26,6 +26,29 @@ impl LowerCtx {
         let hargs = self.lower_expr_list(args)?;
 
         if let [name] = path {
+            if self.in_verify_block && matches!(name.as_str(), "assume" | "assert") {
+                if !htype_args.is_empty() || hargs.len() != 1 {
+                    return self.err(
+                        format!("{name} は {name}(条件式) の形で 1 引数で呼び出してください"),
+                        span,
+                    );
+                }
+                let b = if name == "assume" {
+                    BuiltinCall::VerifyAssume
+                } else {
+                    BuiltinCall::VerifyAssert
+                };
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallBuiltin {
+                        builtin: b,
+                        args: hargs,
+                    },
+                    span,
+                });
+            }
+            if !self.in_verify_block && name == "assume" {
+                return self.err("assume は verify ブロック内でのみ使用できます", span);
+            }
             if name == "refine" {
                 if htype_args.len() != 1 || hargs.len() != 1 {
                     return self.err("refine は refine<型>(値) の形で呼び出してください", span);
@@ -96,6 +119,12 @@ impl LowerCtx {
 
         if let [a, b] = path {
             if a == "Ref" {
+                if self.in_verify_block || self.spec_only_mods.contains(&self.cur_mod) {
+                    return self.err(
+                        "verify ブロックおよび .spec.hb 仕様ファイル内では Ref による状態変更は使用できません",
+                        span,
+                    );
+                }
                 match b.as_str() {
                     "new" => {
                         return Ok(HirExpr {
