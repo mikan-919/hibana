@@ -413,6 +413,16 @@ pub const TOPIC_STDLIB: &str = r#"# [stdlib] 組込関数・標準ライブラ�
   - `Fs::read_bytes(path: String) -> Result<Vec<Byte>, String>`（`path == '-'` で標準入力バイナリ読取）
   - `Fs::write_text(path: String, text: String) -> Result<unit, String>`
   - `Fs::write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String>`
+- **`use std::crypto`**（4 バックエンド共通の純粋暗号・符号化プリミティブ）:
+  - 符号化: `hex_encode(bytes)`, `hex_decode(s)`, `base64_encode(bytes)`, `base64_decode(s)`, `base64url_encode(bytes)`, `base64url_decode(s)`
+  - ハッシュ・MAC・KDF: `sha256(bytes)`, `sha256_hex(str)`, `sha384(bytes)`, `sha512(bytes)`, `hmac_sha256(key, data)`, `hmac_sha256_hex(key, msg)`, `hkdf_sha256(ikm, salt, info, len)`
+  - 定数時間比較・ビット演算 (`std`): `constant_time_eq`, `constant_time_eq_str`, `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl`, `bit_shr`, `bit_sar`, `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `u8_mask`
+- **`use std::url`**（RFC 3986 URL 解析・相対解決・クエリ/パーセント符号化）:
+  - `Url::parse(raw) -> Result<Url, String>`, `u.format()`, `u.effective_port()`, `u.origin()`, `u.host_header_value()`, `u.request_target()`, `u.resolve(rel)`, `u.with_query_params(pairs)`
+  - `encode_component`, `decode_component`, `encode_form_component`, `decode_form_component`, `parse_query`, `build_query`, `query_get`
+- **`use std::http -> { Http, Request, Response, Header, Method, send, get, get_text, post_json }`**（HTTPS / HTTP クライアントケイパビリティ。既定で OS ルート CA + SAN 厳格検証、`with Http { send(req) -> ... } in` で WASM 含む全ターゲットでモック可）:
+  - ビルダ: `Request::{get, head, post, put, patch, delete}(url)`, `.header(k, v)`, `.bearer_auth(tok)`, `.basic_auth(u, p)`, `.json_body(s)`, `.form_body(pairs)`, `.text_body(s)`, `.bytes_body(bs)`, `.timeout(ms)`, `.no_redirects()`, `.max_redirects(n)`, `.with_insecure_skip_verify(true)`
+  - レスポンス: `resp.status`, `resp.is_success()`, `resp.header_get(name)`, `resp.text()`, `resp.ensure_success()`
 - **`use std::build -> { Build, Byte }`**（ビルドスクリプト・テスト専用ケイパビリティ）:
   - `Build::compile(path, target) -> Vec<Byte>`, `Build::compile_wasm(path, exports) -> Pair<Vec<Byte>, String>`, `Build::write_executable(path, bytes)`
 
