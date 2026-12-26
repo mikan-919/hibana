@@ -6,7 +6,7 @@ use std -> {
     bit_and, bit_or, bit_shl, bit_shr
 }
 use std::url -> {
-    Url, ascii_lower, effective_port, host_header_value, origin, request_target, format, resolve
+    Url, ascii_lower, effective_port, origin, request_target, format, resolve
 }
 use std::http -> { Byte, StatusCode, Header, Request, Response, method_name }
 
@@ -196,7 +196,6 @@ fn send_win_once(
         None -> 80,
     }
     let mut hdr_text = ''
-    let mut has_host = false
     let mut has_ae = false
     let mut i = 0
     while 0 <= i && i < len(headers) {
@@ -206,18 +205,12 @@ fn send_win_once(
         }
         let low = ascii_lower(h.name)
         if low != 'content-length' && low != 'connection' {
-            if low == 'host' {
-                has_host = true
-            }
             if low == 'accept-encoding' {
                 has_ae = true
             }
             hdr_text = `{hdr_text}{h.name}: {h.value}\r\n`
         }
         i = i + 1
-    }
-    if !has_host {
-        hdr_text = `{hdr_text}Host: {host_header_value(u)}\r\n`
     }
     if !has_ae {
         hdr_text = `{hdr_text}Accept-Encoding: identity\r\n`

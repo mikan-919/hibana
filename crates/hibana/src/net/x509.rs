@@ -573,18 +573,18 @@ fn b64_decode_pem(s: &str) -> Option<Vec<u8>> {
 }
 
 fn load_system_ca_ders() -> Result<Vec<Vec<u8>>, String> {
-    if let Ok(custom) = std::env::var("SSL_CERT_FILE")
-        && !custom.is_empty()
-    {
-        let pem = std::fs::read_to_string(&custom)
-            .map_err(|e| format!("SSL_CERT_FILE ({custom}) を読めません: {e}"))?;
-        let ders = decode_pem_certs(&pem);
-        if ders.is_empty() {
-            return Err(format!(
-                "SSL_CERT_FILE ({custom}) に有効な証明書がありません"
-            ));
+    for env_key in ["SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
+        if let Ok(custom) = std::env::var(env_key)
+            && !custom.is_empty()
+        {
+            let pem = std::fs::read_to_string(&custom)
+                .map_err(|e| format!("{env_key} ({custom}) を読めません: {e}"))?;
+            let ders = decode_pem_certs(&pem);
+            if ders.is_empty() {
+                return Err(format!("{env_key} ({custom}) に有効な証明書がありません"));
+            }
+            return Ok(ders);
         }
-        return Ok(ders);
     }
     const CANDIDATES: &[&str] = &[
         "/etc/ssl/certs/ca-certificates.crt",
@@ -592,6 +592,8 @@ fn load_system_ca_ders() -> Result<Vec<Vec<u8>>, String> {
         "/etc/ssl/cert.pem",
         "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
         "/etc/ssl/ca-bundle.pem",
+        r"C:\Program Files\Git\mingw64\etc\ssl\certs\ca-bundle.crt",
+        r"C:\Program Files\Git\usr\ssl\certs\ca-bundle.crt",
     ];
     for path in CANDIDATES {
         if let Ok(pem) = std::fs::read_to_string(path) {

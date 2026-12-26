@@ -300,9 +300,15 @@ fn live_loopback_http11_parity_across_eval_js_and_linux_elf64() {
     let listener_b = TcpListener::bind("127.0.0.1:0").expect("bind server B");
     let port_b = listener_b.local_addr().unwrap().port();
 
+    let http_backends = if common::host_exec_target().is_some() {
+        3
+    } else {
+        2
+    };
+
     let srv_b = thread::spawn(move || {
-        // 3 backends x 1 cross-origin redirect landing = 3 connections
-        for _ in 0..3 {
+        // active backends x 1 cross-origin redirect landing
+        for _ in 0..http_backends {
             let (mut sock, _) = listener_b.accept().expect("accept B");
             let req = read_raw_http_req(&mut sock).expect("read B req");
             let has_auth = req
@@ -319,8 +325,8 @@ fn live_loopback_http11_parity_across_eval_js_and_linux_elf64() {
     });
 
     let srv_a = thread::spawn(move || {
-        // 3 backends x 5 HTTP connections on A (hello, echo-json, chunked, redir-302 + /after-post, /cross) = 18 connections
-        for _ in 0..18 {
+        // active backends x 6 HTTP connections on A (hello, echo-json, chunked, redir-302 + /after-post, /cross)
+        for _ in 0..(http_backends * 6) {
             let (mut sock, _) = listener_a.accept().expect("accept A");
             let req = read_raw_http_req(&mut sock).expect("read A req");
             let resp_bytes: Vec<u8> = match (req.method.as_str(), req.target.as_str()) {
@@ -482,12 +488,18 @@ fn live_loopback_https_tls13_ca_and_san_verification_across_eval_js_and_linux_el
     let good_cert = Arc::new(pki_good.server_cert_der);
     let good_sec = Arc::new(pki_good.server_secret_p256);
 
-    // 3 backends x 3 connections on listener_good (trusted OK, untrusted REJECT, skip_verify OK) = 9 connections
+    let tls_backends = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        3
+    } else {
+        2
+    };
+
+    // active TLS backends x 3 connections on listener_good (trusted OK, untrusted REJECT, skip_verify OK)
     let srv_good = {
         let cert = Arc::clone(&good_cert);
         let sec = Arc::clone(&good_sec);
         thread::spawn(move || {
-            for _ in 0..9 {
+            for _ in 0..(tls_backends * 3) {
                 let (tcp, _) = listener_good.accept().expect("accept good TLS");
                 // Untrusted client (e.g. Node OpenSSL or Hibana) may abort during handshake before application data
                 if let Ok(mut tls) = Tls13Stream::accept_test_server(tcp, &cert, &sec)
@@ -511,9 +523,9 @@ fn live_loopback_https_tls13_ca_and_san_verification_across_eval_js_and_linux_el
     let bad_cert = Arc::new(pki_wrong_san.server_cert_der);
     let bad_sec = Arc::new(pki_wrong_san.server_secret_p256);
 
-    // 3 backends x 1 connection on listener_bad_san (SAN mismatch REJECT) = 3 connections
+    // active TLS backends x 1 connection on listener_bad_san (SAN mismatch REJECT)
     let srv_bad_san = thread::spawn(move || {
-        for _ in 0..3 {
+        for _ in 0..tls_backends {
             let (tcp, _) = listener_bad_san.accept().expect("accept bad SAN TLS");
             if let Ok(mut tls) = Tls13Stream::accept_test_server(tcp, &bad_cert, &bad_sec)
                 && read_raw_http_req(&mut tls).is_some()

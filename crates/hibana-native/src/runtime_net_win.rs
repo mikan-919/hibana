@@ -10,7 +10,9 @@ const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: i64 = 4;
 const WINHTTP_FLAG_SECURE: i64 = 0x0080_0000;
 const WINHTTP_OPTION_SECURITY_FLAGS: i64 = 31;
 const WINHTTP_OPTION_DISABLE_FEATURE: i64 = 63;
-const WINHTTP_DISABLE_REDIRECTS: i64 = 2;
+const WINHTTP_OPTION_SECURE_PROTOCOLS: i64 = 84;
+const WINHTTP_DISABLE_COOKIES_AND_REDIRECTS: i64 = 3;
+const WINHTTP_FLAG_SECURE_TLS12_TLS13: i64 = 0x0000_2800;
 const SECURITY_FLAG_IGNORE_ALL_CERT: i64 = 0x0000_3300;
 const WINHTTP_QUERY_STATUS_CODE_NUM: i64 = 0x2000_0013;
 const WINHTTP_QUERY_RAW_HEADERS_CRLF: i64 = 22;
@@ -114,6 +116,21 @@ fn build_rt_winhttp_raw(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
         syms.os_winhttp_set_timeouts,
         vec![h_sess, tmo, tmo, tmo, tmo],
     );
+    b.store(
+        opt_p,
+        0,
+        b.iconst(WINHTTP_FLAG_SECURE_TLS12_TLS13),
+        MemWidth::U32,
+    );
+    let _ = b.call_gpr(
+        syms.os_winhttp_set_option,
+        vec![
+            h_sess,
+            b.iconst(WINHTTP_OPTION_SECURE_PROTOCOLS),
+            opt_p,
+            b.iconst(4),
+        ],
+    );
 
     let host_ptr = b.load(host_w, 16, MemWidth::U64);
     let conn = b.call_gpr(syms.os_winhttp_connect, vec![h_sess, host_ptr, port, zero]);
@@ -131,8 +148,13 @@ fn build_rt_winhttp_raw(syms: &RuntimeSyms, pool: &RodataPool) -> LirFunc {
     b.mov(h_req, req);
     b.br_if(h_req, false, cleanup_fail);
 
-    // Disable automatic redirects so win_https_rt.hb handles redirects & cross-origin credential stripping identically
-    b.store(opt_p, 0, b.iconst(WINHTTP_DISABLE_REDIRECTS), MemWidth::U32);
+    // Disable automatic cookies & redirects so win_rt.hb handles redirects & cross-origin credential stripping identically
+    b.store(
+        opt_p,
+        0,
+        b.iconst(WINHTTP_DISABLE_COOKIES_AND_REDIRECTS),
+        MemWidth::U32,
+    );
     let _ = b.call_gpr(
         syms.os_winhttp_set_option,
         vec![
