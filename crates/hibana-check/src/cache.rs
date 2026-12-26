@@ -142,6 +142,11 @@ fn collect_atom_tags(t: &SymTerm, out: &mut HashSet<u64>) {
         SymTerm::Neg(x) | SymTerm::Not(x) | SymTerm::Len(x) | SymTerm::Field(x, _) => {
             collect_atom_tags(x, out);
         }
+        SymTerm::App(_, args) => {
+            for a in args {
+                collect_atom_tags(a, out);
+            }
+        }
         SymTerm::Add(a, b)
         | SymTerm::Sub(a, b)
         | SymTerm::Mul(a, b)
@@ -203,6 +208,14 @@ fn hash_term_alpha(t: &SymTerm, alpha: &mut AlphaMap, h: &mut Hasher128) {
             h.write_u8(8);
             h.write_bytes(fname.as_bytes());
             hash_term_alpha(x, alpha, h);
+        }
+        SymTerm::App(fname, args) => {
+            h.write_u8(17);
+            h.write_bytes(fname.as_bytes());
+            h.write_u32(args.len() as u32);
+            for a in args {
+                hash_term_alpha(a, alpha, h);
+            }
         }
         SymTerm::Neg(x) => {
             h.write_u8(9);

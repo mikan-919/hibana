@@ -26,7 +26,12 @@ impl LowerCtx {
         let hargs = self.lower_expr_list(args)?;
 
         if let [name] = path {
-            if self.in_verify_block && matches!(name.as_str(), "assume" | "assert") {
+            if (self.in_verify_block || self.spec_only_mods.contains(&self.cur_mod))
+                && matches!(name.as_str(), "assume" | "assert")
+            {
+                if name == "assume" && !self.in_verify_block {
+                    return self.err("assume は verify ブロック内でのみ使用できます", span);
+                }
                 if !htype_args.is_empty() || hargs.len() != 1 {
                     return self.err(
                         format!("{name} は {name}(条件式) の形で 1 引数で呼び出してください"),

@@ -85,6 +85,7 @@ pub fn check_and_lower_with_options(
     hir: &HirProgram,
     opts: CheckOptions,
 ) -> R<(Program, HashMap<HirFnId, FnId>)> {
+    crate::verify::verify_hir_program(hir)?;
     check_overlapping_impls(hir)?;
     let mut cx = GlobalCtx::new(hir);
     cx.infer_non_generic_effects()?;
@@ -136,7 +137,7 @@ pub fn check_and_lower_with_options(
     ))
 }
 
-fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -> R<()> {
+pub(crate) fn process_mono_job(cx: &mut GlobalCtx<'_>, job: MonoJob, opts: &CheckOptions) -> R<()> {
     match job {
         MonoJob::Fn {
             hir_fn_id,
