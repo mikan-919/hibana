@@ -12,9 +12,9 @@ pub struct InstructionTopic {
     pub body: &'static str,
 }
 
-pub const QUICKSTART: &str = r#"# hibana v0.4 エージェント説明書 (Quickstart & Topic Router)
+pub const QUICKSTART: &str = r#"# hibana v0.6 エージェント説明書 (Quickstart & Topic Router)
 
-hibana は外部依存ゼロの静的型付け言語です。細分化型（コンパイル時区間・線形算術証明と物理アンボクシング）、`capability` と `with ... in` による代数的効果・色なし非同期、`Result`/`Option` と `Fail<E>` を統合した `?` / `? { ... }` / `try { ... }`（クロージャ貫通対応）、UFCS（統一関数呼び出し構文）、単相化ジェネリクス、`trait`、衛生構文マクロを持ち、単一ソースから Interpreter / JS (ESM) / WebAssembly / Linux ELF64 / Windows PE32+ `.exe` を出力します。
+hibana は外部依存ゼロの静的型付け言語です。細分化型（コンパイル時区間・線形算術証明と物理アンボクシング）、`verify` と `.spec.hb` による関数シグネチャ非汚染の全入力形式検証・反例生成、`capability` と `with ... in` による代数的効果・色なし非同期、`Result`/`Option` と `Fail<E>` を統合した `?` / `? { ... }` / `try { ... }`（クロージャ貫通対応）、UFCS（統一関数呼び出し構文）、単相化ジェネリクス、`trait`、衛生構文マクロを持ち、単一ソースから Interpreter / JS (ESM) / WebAssembly / Linux ELF64 / Windows PE32+ `.exe` を出力します。
 
 ## 1. AI が最初に守るべき 10 の鉄則（Rust / TypeScript との違い）
 
@@ -56,11 +56,12 @@ fn main() {
 コードを編集したら、必ず以下の高速 CLI ループ（数十ミリ秒）で検証してください:
 
 ```sh
-hibana check app.hb                        # 1. 構文・マクロ・型・細分化型証明の高速検査
-hibana fmt app.hb                          # 2. 標準フォーマット整形
-hibana test app.hb                         # 3. ファイル内 test / describe / it の実行
-hibana app.hb                              # 4. インタプリタで main を即時実行
-hibana build app.hb                        # 5. ホスト OS 向け単一ネイティブバイナリ出力
+hibana verify app.hb --strict              # 1. 全入力シンボリック形式検証（.spec.hb 自動連動・反例生成）
+hibana check app.hb                        # 2. 構文・マクロ・型・細分化型・verify の高速検査
+hibana fmt app.hb                          # 3. 標準フォーマット整形（.spec.hb / verify 完全対応）
+hibana test app.hb                         # 4. ファイル内 test / describe / it の実行
+hibana app.hb                              # 5. インタプリタで main を即時実行
+hibana build app.hb                        # 6. ホスト OS 向け単一ネイティブバイナリ出力
 hibana build app.hb -t windows-x64         #    (-t: linux-x64 | windows-x64 | wasm | js)
 ```
 
@@ -68,6 +69,7 @@ hibana build app.hb -t windows-x64         #    (-t: linux-x64 | windows-x64 | w
 
 - `hibana instruction syntax`  — 基本構文、UFCS、`{ x -> ... }` ラムダ、`struct`/`enum`/`match`、`?` / `try`、`use`/`pub`
 - `hibana instruction refine`  — 細分化型 `T[x -> P(x)]`、証明を通す定石、`Byte`/`SafeInt` アンボクシング、`refine<T>(x)`
+- `hibana instruction verify`  — `verify` 全入力形式検証、`.spec.hb` 自動連動・仕様先行ワークフロー、反例生成、補題証明
 - `hibana instruction effects` — `trait` と `capability` の分離、`with ... in` ハンドラ、`exit` 脱出、色なし非同期
 - `hibana instruction macros`  — `syntax` と `macro` による衛生構文拡張、`quote`、`.do()` 雛形マクロ
 - `hibana instruction stdlib`  — 組込関数・`std` / `std::math` / `std::env` / `std::fs` / `std::build` API 一覧と `test`
@@ -511,6 +513,114 @@ fn main() {
 ```
 "#;
 
+pub const TOPIC_VERIFY: &str = r#"# [verify] `verify` 全入力形式検証・`.spec.hb` 仕様先行ワークフロー・補題証明
+
+## 1. なぜ関数シグネチャではなく `verify` と `.spec.hb` に仕様を分離するのか
+
+関数シグネチャの細分化型は「ゼロ除算防止」「配列境界」「`Byte` 等の物理アンボクシング」には強力ですが、複数関数にまたがる代数的法則（往復一致 `decode(encode(x)) == x`、べき等性 `clamp(clamp(x)) == clamp(x)`、合計保存則など）をすべて戻り値型に押し込むとシグネチャが肥大化します。
+
+`verify` と `.spec.hb` は、**実装側の関数シグネチャを簡潔に保ったまま、全入力空間に対する契約と不変条件を純 Rust シンボリックエンジンで静的に証明**し、証明完了後は **0 バイト / 0 命令に完全消去**します。
+
+## 2. `verify` 構文・`assume` / `assert`・空虚な証明の拒否
+
+- トップレベルに `verify '仕様名' (引数...) { ... }` を記述します（引数リスト `()` 空も可）。
+- 引数型には細分化型および先行引数を参照する依存細分化型（例: `hi: int[h -> lo <= h]`）をそのまま書けます。
+- 本体では前提条件を追加する `assume(条件)` と、証明目標を宣言する `assert(条件)` を使います。
+- **空虚な証明（Vacuous Proof）の機械的拒否**: 引数の細分化条件と `assume(...)` が矛盾して到達可能パスが 0 本になった場合、`前提条件が矛盾しているため空虚な仕様です` としてコンパイルエラーになります（矛盾した前提を足して不正に証明を通すことはできません）。
+- **純粋性制約**: `verify` 本体および `.spec.hb` 内の補助関数は純粋計算（`with {}`）のみ許可され、`Console` / `Fs` / `Http` 等の副作用、`extern`、`main`、`Ref` はコンパイル時に拒否されます。
+- **反例（Counterexample）自動復元**: `assert` が成り立たない入力が存在する場合、`反例 x = 10, lo = 5, hi = 5 のとき行 14 の assert(...) が偽になります` のように具体的な反例値が出力されます。
+
+```hibana
+pub fn clamp(x: int, lo: int, hi: int) -> int with {} {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub struct AccountPair {
+    a: int,
+    b: int,
+}
+
+pub fn transfer(p: AccountPair, amount: int) -> AccountPair with {} {
+    if amount <= 0 || p.a < amount {
+        p
+    } else {
+        AccountPair { a: p.a - amount, b: p.b + amount }
+    }
+}
+
+verify 'clamp stays within bounds and is idempotent' (x: int, lo: int, hi: int[h -> lo <= h]) {
+    let y = clamp(x, lo, hi)
+    assert(lo <= y && y <= hi)
+    assert(clamp(y, lo, hi) == y)
+}
+
+verify 'transfer conserves total balance' (p: AccountPair, amount: int) {
+    assume(p.a >= 0 && p.b >= 0)
+    let next = transfer(p, amount)
+    assert(next.a >= 0 && next.b >= 0)
+    assert(next.a + next.b == p.a + p.b)
+}
+
+fn main() {
+    println(clamp(42, 0, 10).to_string())
+}
+```
+
+## 3. `.spec.hb` 自動ペアリングと 3 ステップ仕様先行ワークフロー
+
+`<dir>/<stem>.hb` を読み込む際（エントリモジュールおよび `use` で解決される全ローカルモジュール）、同ディレクトリに **`<dir>/<stem>.spec.hb`** が存在すればコンパイラが自動的に仕様モジュールとしてペアリングします。
+
+- `<stem>.spec.hb` からは `<stem>.hb` 内の型・構造体・列挙型・純粋関数（非公開定義を含む）を直接参照できます。
+- 逆に本番の `.hb` から `.spec.hb` を `use` することは禁止されます。
+- 人間が `foo.spec.hb` を読み取り専用で配置すれば、エージェントが `foo.hb` だけを編集して `hibana check foo.hb` や `hibana build main.hb` を実行しても、`foo.spec.hb` の証明を通過しない限りビルドは絶対に通りません。
+
+### エージェントの仕様先行開発 3 ステップ（必須プラクティス）
+
+1. **`.spec.hb` に仕様を書く**: 実装を書く前に `<stem>.spec.hb` に不変条件・境界条件・往復法則を `verify` ブロックとして記述する。
+2. **`.spec.hb` を弱めずに `.hb` を実装する**: `hibana verify <パス> --strict`（ディレクトリ再帰走査・`verify` 0 件時は非ゼロ終了）を実行し、仕様を緩めたり矛盾する `assume` を足したりせずに証明を通す。
+3. **実装を意図的に壊して `hibana verify` が反例で拒否することを確認する**: 境界の不等号や符号を 1 箇所だけ意図的に壊し、`hibana verify` が具体的な反例を出して拒否することを確認してから正しい実装に戻す（仕様が自明な恒真になっていないことの裏付け）。
+
+## 4. 補題関数（Lemma）と再帰の停止測度・帰納証明
+
+再帰関数をまたぐ性質を証明するときは、純粋補題関数 `fn lemma_*(...)`（または `.spec.hb` 内の補助関数）を定義して帰納法のステップを記述できます。補題関数どうしの循環依存は DAG 検査で拒否され、再帰関数には非負整数の厳密減少または列挙型/構造体の部分要素への構造的縮小が要求されます。
+
+```hibana
+use std -> { assert }
+
+fn sum_to(n: int) -> int {
+    if n <= 0 {
+        0
+    } else {
+        n + sum_to(n - 1)
+    }
+}
+
+fn lemma_sum_nonneg(n: int[k -> k >= 0]) {
+    if n == 0 {
+        assert(sum_to(0) == 0)
+    } else {
+        lemma_sum_nonneg(n - 1)
+    }
+    assert(sum_to(n) >= 0)
+}
+
+verify 'sum_to is always non-negative' (n: int[k -> k >= 0]) {
+    lemma_sum_nonneg(n)
+    assert(sum_to(n) >= 0)
+}
+
+fn main() {
+    println(sum_to(5).to_string())
+}
+```
+"#;
+
 pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
     InstructionTopic {
         slug: "syntax",
@@ -521,6 +631,11 @@ pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
         slug: "refine",
         summary: "細分化型 T[x -> P(x)]、証明を通す定石、Byte/SafeInt アンボクシング、refine<T>",
         body: TOPIC_REFINE,
+    },
+    InstructionTopic {
+        slug: "verify",
+        summary: "verify 全入力形式検証、.spec.hb 自動連動と仕様先行ワークフロー、反例生成、補題証明",
+        body: TOPIC_VERIFY,
     },
     InstructionTopic {
         slug: "effects",
@@ -578,6 +693,7 @@ pub fn render_instructions(args: &[String]) -> R<String> {
             _ => {
                 let normalized = match key.as_str() {
                     "type" | "types" | "refinement" | "prove" => "refine",
+                    "spec" | "proof" | "contracts" => "verify",
                     "effect" | "with" | "async" | "trait" | "traits" | "capability" => "effects",
                     "macro" => "macros",
                     "std" | "lib" | "test" | "testing" => "stdlib",
@@ -606,7 +722,7 @@ pub fn render_skill_markdown() -> String {
     let mut out = String::from(
         "---\n\
 name: hibana\n\
-description: Write, verify, test, and cross-compile programs in the hibana v0.4 programming language (UFCS, refinement types with compile-time interval/LIA proofs, separated `trait` and monomorphized generic `capability` with `with ... in`, `?` / `try` unifying Result/Option and Fail<E> across closures, colorless async, hygienic syntax macros, and zero-linker Linux ELF / Windows PE .exe / WASM / JS builds).\n\
+description: Write, formally verify (`verify` & `.spec.hb`), test, and cross-compile programs in the hibana v0.6 programming language (UFCS, refinement types with compile-time interval/LIA proofs, zero-cost `.spec.hb` symbolic verification with counterexamples, separated `trait` and monomorphized generic `capability` with `with ... in`, `?` / `try` unifying Result/Option and Fail<E> across closures, colorless async, hygienic syntax macros, and zero-linker Linux ELF / Windows PE .exe / WASM / JS builds).\n\
 ---\n\n",
     );
     out.push_str(QUICKSTART);
@@ -662,9 +778,10 @@ mod tests {
         let quick = render_instructions(&[]).unwrap();
         assert!(quick.contains("hibana instruction syntax"));
 
-        let multi = render_instructions(&["refine".into(), "capability".into()]).unwrap();
-        assert!(multi.contains("[refine]"));
-        assert!(multi.contains("[effects]"));
+        let verify_doc =
+            render_instructions(&["spec".into(), "proof".into(), "contracts".into()]).unwrap();
+        assert!(verify_doc.contains("[verify]"));
+        assert!(verify_doc.contains(".spec.hb"));
 
         let skill = render_instructions(&["--skill-md".into()]).unwrap();
         assert!(skill.starts_with("---\nname: hibana\n"));
