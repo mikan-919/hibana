@@ -6,7 +6,7 @@ use crate::ast::{
 };
 use crate::lexer::{SyntaxContext, Tok, Token};
 use crate::macro_pat::{FieldKinds, MacroDef, pattern_field_kinds};
-use crate::parser::parse_body_tokens;
+use crate::parser::parse_body_tokens_with_source;
 use hibana_span::{Error, R, Span};
 use std::collections::HashMap;
 
@@ -68,7 +68,8 @@ pub fn check_and_compile_macro(
             mark: 0,
         },
     });
-    let block = parse_body_tokens(&toks, None, true, false).map_err(|e| {
+    let block = parse_body_tokens_with_source(&toks, None, true, false, m.source_text.as_deref())
+        .map_err(|e| {
         Error::new(format!("マクロ {}: {}", m.key, e.msg)).at(e.span.unwrap_or(m.span))
     })?;
 
@@ -434,7 +435,11 @@ impl<'a> MacroChecker<'a> {
                 }
             }
             ExprKind::Block(b) => self.check_block(b),
-            ExprKind::Quote(items) => {
+            ExprKind::Quote { doc, items } => {
+                if let Some(d) = doc {
+                    let dt = self.check_expr(d)?;
+                    self.expect_compatible(&MacroTy::Str, &dt, d.span)?;
+                }
                 self.check_quote_items(items)?;
                 Ok(syn_ty(""))
             }

@@ -2,7 +2,8 @@
 //! マルチモジュール `use` 解決・`pub` 可視性検査・ジェネリック引数解決・糖衣除去済みの中間表現。
 
 use hibana_span::{R, SourceFile, SourceId, Span};
-pub use hibana_syntax::{BinaryOp, UnaryOp};
+pub use hibana_syntax::{BinaryOp, MacroDocDef, MacroExpansionTrace, UnaryOp};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod loader;
@@ -117,6 +118,12 @@ pub struct HirProgram {
     pub visible_fns: Vec<(ModuleId, String, Vec<HirFnId>)>,
     /// `use` 宣言の解決結果 `(呼び出し元モジュール, use 宣言 Span, 参照先モジュール)`。
     pub use_links: Vec<(ModuleId, Span, ModuleId)>,
+    /// 各ソースファイルの元テキスト（IDE の `///` 抽出・識別子スパン精密化用）。
+    pub source_texts: HashMap<SourceId, String>,
+    /// `syntax` / `macro` 宣言の IDE 用メタデータ一覧。
+    pub macro_defs: Vec<MacroDocDef>,
+    /// ユーザーコード上のマクロ呼び出し展開トレース一覧（`quote { /// ... }` 分岐 docstring 含む）。
+    pub macro_traces: Vec<MacroExpansionTrace>,
     /// 組み込み標準ライブラリの `Option<T>` と `Result<T, E>` の EnumId。
     pub option_enum: HirEnumId,
     pub result_enum: HirEnumId,

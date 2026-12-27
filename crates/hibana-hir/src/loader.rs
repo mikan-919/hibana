@@ -97,15 +97,8 @@ pub fn load_and_lower_ast(entry_ast: &Program, base_dir: Option<&Path>) -> R<Hir
     loader.register_entry_ast(entry_ast.clone())?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub fn load_and_lower_str(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram> {
@@ -114,15 +107,8 @@ pub fn load_and_lower_str(entry_src: &str, base_dir: Option<&Path>) -> R<HirProg
     loader.register_entry_src(entry_src, false, false, String::new(), None)?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> {
@@ -189,15 +175,8 @@ pub fn load_and_lower_path_with_overlays(
                 entry_src,
                 base_dir,
             )?;
-            let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-                loader.expand_all()?;
-            return crate::lower::lower_modules(
-                sources,
-                modules,
-                std_mod_id,
-                std_collections_mod_id,
-                resolved_uses,
-            );
+            let bundle = loader.expand_all()?;
+            return crate::lower::lower_modules(bundle);
         }
 
         let mut loader = ModuleLoader::new(base_dir, overlays.clone());
@@ -207,15 +186,8 @@ pub fn load_and_lower_path_with_overlays(
         }
         loader.load_builtins()?;
         loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-        let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-            loader.expand_all()?;
-        return crate::lower::lower_modules(
-            sources,
-            modules,
-            std_mod_id,
-            std_collections_mod_id,
-            resolved_uses,
-        );
+        let bundle = loader.expand_all()?;
+        return crate::lower::lower_modules(bundle);
     }
 
     let mut loader = ModuleLoader::new(base_dir, overlays.clone());
@@ -248,15 +220,8 @@ pub fn load_and_lower_path_with_overlays(
             .unwrap_or_else(|| Path::new("."));
         loader.try_attach_companion_spec(ENTRY_MODULE, stem, dir)?;
     }
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub fn load_and_lower_builtin_runtime_str(entry_src: &str) -> R<HirProgram> {
@@ -264,15 +229,8 @@ pub fn load_and_lower_builtin_runtime_str(entry_src: &str) -> R<HirProgram> {
     loader.register_entry_src(entry_src, true, false, String::new(), None)?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, None)?;
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub(crate) struct ModuleLoader {

@@ -43,6 +43,16 @@ pub fn eval_macro_body(
     mark: u32,
     site: Span,
 ) -> R<Vec<Token>> {
+    eval_macro_body_with_doc(block, vars, def_mod_id, mark, site).map(|(toks, _)| toks)
+}
+
+pub fn eval_macro_body_with_doc(
+    block: &Block,
+    vars: Vec<(String, SynValue)>,
+    def_mod_id: u32,
+    mark: u32,
+    site: Span,
+) -> R<(Vec<Token>, Option<String>)> {
     let mut root_scope = Vec::with_capacity(vars.len());
     for (k, sv) in vars {
         root_scope.push((k, CtVal::Syn(Rc::new(sv))));
@@ -60,6 +70,10 @@ pub fn eval_macro_body(
             return Err(Error::new("ループ外へのジャンプ").at(site));
         }
     };
+    let branch_doc = match &val {
+        CtVal::Syn(sv) => sv.doc.clone(),
+        _ => None,
+    };
     let dummy_dollar = Token {
         tok: Tok::Punct("$"),
         span: site,
@@ -76,7 +90,7 @@ pub fn eval_macro_body(
             CtFlow::Err(err) => err,
             _ => Error::new("マクロ展開値の出力に失敗しました").at(site),
         })?;
-    Ok(out)
+    Ok((out, branch_doc))
 }
 
 impl MacroEvaluator {
@@ -361,7 +375,14 @@ impl MacroEvaluator {
                 }
             }
             ExprKind::Block(b) => self.eval_block(b),
-            ExprKind::Quote(items) => {
+            ExprKind::Quote { doc, items } => {
+                let evaluated_doc = match doc {
+                    Some(d) => {
+                        let dv = self.eval_expr(d)?;
+                        Some(ct_val_to_str(&dv, d.span)?)
+                    }
+                    None => None,
+                };
                 let mut toks = Vec::new();
                 let mut env = self.flat_env();
                 self.splice_quote(items, &mut env, &mut toks)?;
@@ -369,6 +390,7 @@ impl MacroEvaluator {
                 Ok(CtVal::Syn(Rc::new(SynValue {
                     node: SynNode::At(0..len, Box::new(SynNode::Raw)),
                     toks: Rc::new(toks),
+                    doc: evaluated_doc,
                 })))
             }
             _ => Err(CtFlow::Err(
@@ -407,6 +429,7 @@ impl MacroEvaluator {
                 Ok(CtVal::Syn(Rc::new(SynValue {
                     node: SynNode::At(0..1, Box::new(SynNode::Ident(s, self.site))),
                     toks: Rc::new(vec![tok]),
+                    doc: None,
                 })))
             }
             "len" => match &args[0] {

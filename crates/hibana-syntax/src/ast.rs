@@ -533,8 +533,11 @@ pub enum ExprKind {
         body: Block,
     },
     Exit(Box<Expr>),
-    /// `quote { ... }`（マクロ本体内でのみ有効）。
-    Quote(Vec<QuoteItem>),
+    /// `quote { ... }`（マクロ本体内でのみ有効。先頭 `///` 分岐 docstring 式を保持可能）。
+    Quote {
+        doc: Option<Box<Expr>>,
+        items: Vec<QuoteItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

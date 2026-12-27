@@ -1,9 +1,10 @@
 //! `Parser` 上でのマクロパターン照合・候補解決・トークン展開呼び出し。
 
 use crate::ast::{Expr, MacroTarget, UseSelection};
+use crate::doc::{MacroExpansionTrace, compute_macro_call_head_span};
 use crate::lexer::{Tok, Token};
 use crate::macro_check::check_and_compile_macro;
-use crate::macro_eval::eval_macro_body;
+use crate::macro_eval::eval_macro_body_with_doc;
 use crate::macro_pat::{
     Atom, BuiltinCat, FieldKinds, First, Firsts, MacroDef, MacroUseEntry, Op, Pattern, Seq,
     SynNode, SynValue, Term, fresh_expansion_mark, pattern_field_kinds,
@@ -55,14 +56,19 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let site = self.cur().span;
-        let Some((idx, rec)) = self.find_matching_macro(|m| m.target == MacroTarget::Decl)? else {
+        let Some((idx, rec, head_span, full_span, is_surface)) =
+            self.find_matching_macro(|m| m.target == MacroTarget::Decl)?
+        else {
             return Ok(None);
         };
         let m = &env.grammar.macros[idx];
         if m.body_tokens.is_none() {
             return Err(Error::new(format!("宣言マクロ {} に展開コードが無い", m.key)).at(site));
         }
-        let mut toks = self.run_macro_to_tokens(m, rec, site)?;
+        let (mut toks, branch_doc) = self.run_macro_to_tokens(m, rec, site)?;
+        if is_surface {
+            record_macro_trace(env, m, head_span, full_span, branch_doc);
+        }
         for t in &mut toks {
             t.ctx.origin_mod = env.current_mod;
         }
@@ -87,7 +93,9 @@ impl<'a> Parser<'a> {
             MacroTarget::Expr
         };
         let site = self.cur().span;
-        let Some((idx, rec)) = self.find_matching_macro(|m| m.target == target)? else {
+        let Some((idx, rec, head_span, full_span, is_surface)) =
+            self.find_matching_macro(|m| m.target == target)?
+        else {
             return Ok(None);
         };
         let m = &env.grammar.macros[idx];
@@ -97,7 +105,10 @@ impl<'a> Parser<'a> {
         if env.depth >= 64 {
             return Err(Error::new(format!("マクロ {} の展開が深すぎる", m.key)).at(site));
         }
-        let mut toks = self.run_macro_to_tokens(m, rec, site)?;
+        let (mut toks, branch_doc) = self.run_macro_to_tokens(m, rec, site)?;
+        if is_surface {
+            record_macro_trace(env, m, head_span, full_span, branch_doc);
+        }
         let eof_base = self.cur().clone();
         toks.push(Token {
             tok: Tok::Eof,
@@ -108,6 +119,7 @@ impl<'a> Parser<'a> {
             sources: env.sources,
             depth: env.depth + 1,
             current_mod: env.current_mod,
+            traces: env.traces,
         };
         let block = parse_body_tokens(&toks, Some(&sub_env), false, m.is_template)
             .map_err(|e| Error::new(format!("マクロ {} の展開: {}", m.key, e.msg)).at(site))?;
@@ -134,7 +146,12 @@ impl<'a> Parser<'a> {
         Ok(Some(expr))
     }
 
-    fn run_macro_to_tokens(&self, m: &MacroDef, rec: SynNode, site: Span) -> R<Vec<Token>> {
+    fn run_macro_to_tokens(
+        &self,
+        m: &MacroDef,
+        rec: SynNode,
+        site: Span,
+    ) -> R<(Vec<Token>, Option<String>)> {
         let Some(env) = self.macro_env else {
             unreachable!()
         };
@@ -156,6 +173,7 @@ impl<'a> Parser<'a> {
                     SynValue {
                         node,
                         toks: self.tokens.clone(),
+                        doc: None,
                     },
                 )
             })
@@ -165,9 +183,10 @@ impl<'a> Parser<'a> {
         } else {
             fresh_expansion_mark()
         };
-        let mut toks = eval_macro_body(&block, vars, m.module_id, mark, site).map_err(|e| {
-            Error::new(format!("マクロ {} の展開: {}", m.key, e.msg)).at(e.span.unwrap_or(site))
-        })?;
+        let (mut toks, branch_doc) =
+            eval_macro_body_with_doc(&block, vars, m.module_id, mark, site).map_err(|e| {
+                Error::new(format!("マクロ {} の展開: {}", m.key, e.msg)).at(e.span.unwrap_or(site))
+            })?;
         if m.is_template {
             let fresh = fresh_expansion_mark();
             for t in &mut toks {
@@ -176,13 +195,14 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(toks)
+        Ok((toks, branch_doc))
     }
 
+    #[allow(clippy::type_complexity)]
     fn find_matching_macro(
         &mut self,
         pred: impl Fn(&MacroDef) -> bool,
-    ) -> R<Option<(usize, SynNode)>> {
+    ) -> R<Option<(usize, SynNode, Span, Span, bool)>> {
         let Some(env) = self.macro_env else {
             return Ok(None);
         };
@@ -223,9 +243,12 @@ impl<'a> Parser<'a> {
             0 => Ok(None),
             1 => {
                 let (idx, m, binds, end) = hits.pop().unwrap();
+                let is_surface = self.tokens[start].ctx.mark == 0;
                 self.pos = end;
                 let sp = self.span_from(start);
-                Ok(Some((idx, make_record(Some(&m.key), sp, &m.fields, binds))))
+                let rec = make_record(Some(&m.key), sp, &m.fields, binds);
+                let head_sp = compute_macro_call_head_span(&self.tokens, start, end, &rec);
+                Ok(Some((idx, rec, head_sp, sp, is_surface)))
             }
             _ => {
                 let mut names: Vec<&str> = hits.iter().map(|h| h.1.key.as_str()).collect();
@@ -533,6 +556,37 @@ impl<'a> Parser<'a> {
             tokens_to_surface_text(&self.tokens[start..self.pos])
         };
         Ok(SynNode::Text(text, self.span_from(start)))
+    }
+}
+
+fn record_macro_trace(
+    env: &MacroEnv<'_>,
+    m: &MacroDef,
+    head_span: Span,
+    full_span: Span,
+    branch_doc: Option<String>,
+) {
+    let Some(cell) = env.traces else {
+        return;
+    };
+    if head_span.start.line == 0 {
+        return;
+    }
+    let trace = MacroExpansionTrace {
+        call_head_span: head_span,
+        call_full_span: full_span,
+        def_span: m.name_span,
+        def_module_id: m.module_id,
+        macro_name: m.local_name.clone(),
+        signature: m.signature.clone(),
+        outer_doc: m.doc.clone(),
+        branch_doc,
+    };
+    let mut list = cell.borrow_mut();
+    if let Some(existing) = list.iter_mut().find(|t| t.call_head_span == head_span) {
+        *existing = trace;
+    } else {
+        list.push(trace);
     }
 }
 

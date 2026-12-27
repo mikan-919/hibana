@@ -13,6 +13,7 @@ mod stmt;
 mod ty_pat;
 
 use crate::loader::LoadedModule;
+use crate::loader_expand::LoadedBundle;
 use crate::{
     BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT,
     ENTRY_MODULE, EffectParamId, HirEnumId, HirFnId, HirLocalId, HirPat, HirPatKind, HirProgram,
@@ -85,17 +86,24 @@ pub(crate) struct ModuleImportScope {
     pub(crate) imported_ctors: HashMap<String, Vec<(ModuleId, CtorRef)>>,
 }
 
-pub(crate) fn lower_modules(
-    sources: Vec<SourceFile>,
-    modules: Vec<LoadedModule>,
-    std_mod_id: ModuleId,
-    std_collections_mod_id: ModuleId,
-    resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
-) -> R<HirProgram> {
+pub(crate) fn lower_modules(bundle: LoadedBundle) -> R<HirProgram> {
+    let LoadedBundle {
+        sources,
+        source_texts,
+        modules,
+        std_mod_id,
+        std_collections_mod_id,
+        resolved_uses,
+        macro_defs,
+        macro_traces,
+    } = bundle;
     let mut cx = LowerCtx::new(sources, std_mod_id, std_collections_mod_id, &modules);
     cx.collect_all_declarations(&modules)?;
     cx.build_import_scopes(&modules, &resolved_uses)?;
     let mut hir = cx.lower_all_modules(&modules)?;
+    hir.source_texts = source_texts;
+    hir.macro_defs = macro_defs;
+    hir.macro_traces = macro_traces;
     for m in &modules {
         for (u_idx, u) in m.ast.uses.iter().enumerate() {
             if let Some(&target_id) = resolved_uses.get(&(m.id, u_idx)) {
