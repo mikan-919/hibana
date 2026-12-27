@@ -8,12 +8,12 @@ use std::process;
 const USAGE: &str = "\
 使い方:
   hibana <ファイル.hb> [プログラム引数...]
-  hibana check <ファイル.hb...>
+  hibana check <ファイル.hb|ファイル.sql...>
   hibana verify <パス...> [--strict]
   hibana build <ファイル.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <出力先|->]
   hibana test <ファイル.hb...>
   hibana fmt <ファイル.hb...>
-  hibana instruction [syntax|refine|verify|effects|macros|stdlib|targets|all|--list|--skill-md]";
+  hibana instruction [syntax|refine|verify|effects|macros|stdlib|sql|targets|all|--list|--skill-md]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();

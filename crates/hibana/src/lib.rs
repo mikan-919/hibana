@@ -4,6 +4,7 @@
 
 pub mod build_host;
 pub mod instruction;
+mod instruction_sql;
 mod native_http;
 pub mod net;
 pub mod wasm_boundary;
@@ -88,7 +89,7 @@ pub fn check_source_with_dir(src: &str, base_dir: Option<&Path>) -> R<()> {
     Ok(())
 }
 
-/// ディスク上の `.hb` / `.spec.hb` ファイルをコンパニオン `.spec.hb` 自動ペアリング付きで静的に検査・証明する。
+/// ディスク上の `.hb` / `.spec.hb` / `.sql` ファイルをコンパニオン `.spec.hb` 自動ペアリング付きで静的に検査・証明する。
 pub fn check_file(path: &Path) -> R<VerifyReport> {
     let src = read_hb_file(path)?;
     let hir = hibana_hir::load_and_lower_file(path, &src)?;
@@ -161,8 +162,9 @@ fn collect_verify_targets(paths: &[PathBuf]) -> R<Vec<PathBuf>> {
         if let Some(name) = f.file_name().and_then(|s| s.to_str())
             && let Some(stem) = name.strip_suffix(".spec.hb")
         {
-            let paired = f.with_file_name(format!("{stem}.hb"));
-            if raw_files.contains(&paired) {
+            let paired_hb = f.with_file_name(format!("{stem}.hb"));
+            let paired_sql = f.with_file_name(format!("{stem}.sql"));
+            if raw_files.contains(&paired_hb) || raw_files.contains(&paired_sql) {
                 continue;
             }
         }
