@@ -4,6 +4,7 @@ use crate::stdlib::{STD_BUILD_SOURCE, STD_ENV_SOURCE, STD_FS_SOURCE, STD_MATH_SO
 use crate::stdlib_collections::STD_COLLECTIONS_SOURCE;
 use crate::stdlib_crypto::STD_CRYPTO_SOURCE;
 use crate::stdlib_http::STD_HTTP_SOURCE;
+use crate::stdlib_json::STD_JSON_SOURCE;
 use crate::stdlib_sql::STD_SQL_SOURCE;
 use crate::stdlib_url::STD_URL_SOURCE;
 use crate::vfs::{FileOverlays, normalize_path, vfs_is_file, vfs_read_to_string, vfs_resolve_file};
@@ -87,6 +88,7 @@ pub(crate) enum ModuleKey {
     StdCrypto,
     StdUrl,
     StdHttp,
+    StdJson,
     StdSql,
     File(PathBuf),
 }
@@ -594,6 +596,15 @@ impl ModuleLoader {
             }
             let mid =
                 self.push_builtin("std/http.hb", "http", STD_HTTP_SOURCE, ModuleKey::StdHttp)?;
+            self.discover_from(mid, None)?;
+            return Ok((mid, None, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "json" {
+            if let Some(&mid) = self.by_key.get(&ModuleKey::StdJson) {
+                return Ok((mid, None, None));
+            }
+            let mid =
+                self.push_builtin("std/json.hb", "json", STD_JSON_SOURCE, ModuleKey::StdJson)?;
             self.discover_from(mid, None)?;
             return Ok((mid, None, None));
         }

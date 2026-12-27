@@ -24,6 +24,7 @@ pub(crate) struct SymState {
     pub(crate) locals: HashMap<HirLocalId, (Ty, SymVal)>,
     pub(crate) facts: Vec<SymTerm>,
     pub(crate) subst: SubstEnv,
+    pub(crate) json_encoded: HashMap<SymTerm, (Ty, SymVal)>,
 }
 
 /// ブロック・関数本体のパス終了状態。

@@ -66,6 +66,24 @@ impl LowerCtx {
                     span,
                 });
             }
+            if name == "__json_to_value" && htype_args.len() == 1 && hargs.len() == 1 {
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallBuiltin {
+                        builtin: BuiltinCall::JsonToValue(Box::new(htype_args.pop().unwrap())),
+                        args: hargs,
+                    },
+                    span,
+                });
+            }
+            if name == "__json_from_value" && htype_args.len() == 1 && hargs.len() == 1 {
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallBuiltin {
+                        builtin: BuiltinCall::JsonFromValue(Box::new(htype_args.pop().unwrap())),
+                        args: hargs,
+                    },
+                    span,
+                });
+            }
             if htype_args.is_empty()
                 && let Some((local_id, _)) = self.lookup_local(name, ctx)
             {

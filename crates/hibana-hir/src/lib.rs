@@ -14,6 +14,7 @@ mod stdlib;
 mod stdlib_collections;
 mod stdlib_crypto;
 mod stdlib_http;
+mod stdlib_json;
 mod stdlib_sql;
 mod stdlib_url;
 pub mod vfs;
@@ -124,9 +125,13 @@ pub struct HirProgram {
     pub macro_defs: Vec<MacroDocDef>,
     /// ユーザーコード上のマクロ呼び出し展開トレース一覧（`quote { /// ... }` 分岐 docstring 含む）。
     pub macro_traces: Vec<MacroExpansionTrace>,
-    /// 組み込み標準ライブラリの `Option<T>` と `Result<T, E>` の EnumId。
+    /// 組み込み標準ライブラリの `Option<T>`・`Result<T, E>`・`Pair<A, B>`・`Map`・`Set`・`JsonValue`。
     pub option_enum: HirEnumId,
     pub result_enum: HirEnumId,
+    pub json_value_enum: Option<HirEnumId>,
+    pub pair_struct: Option<HirStructId>,
+    pub map_struct: Option<HirStructId>,
+    pub set_struct: Option<HirStructId>,
     pub eq_trait: Option<TraitId>,
     pub ord_trait: Option<TraitId>,
     pub display_trait: Option<TraitId>,
@@ -508,6 +513,10 @@ pub enum BuiltinCall {
     ToString,
     /// `refine<TargetTy>(value) -> Result<TargetTy, String>`
     Refine(Box<HirType>),
+    /// `__json_to_value<T>(value) -> std::json::JsonValue`
+    JsonToValue(Box<HirType>),
+    /// `__json_from_value<T>(jv) -> Result<T, String>`
+    JsonFromValue(Box<HirType>),
     StrSplit,
     StrSlice,
     StrStartsWith,

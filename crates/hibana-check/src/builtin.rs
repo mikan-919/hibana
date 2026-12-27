@@ -245,6 +245,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             BuiltinCall::Refine(target_hty) => {
                 self.check_runtime_refine(target_hty, &args[0], span)
             }
+            BuiltinCall::JsonToValue(target_hty) => {
+                self.check_json_to_value(target_hty, &args[0], span)
+            }
+            BuiltinCall::JsonFromValue(target_hty) => {
+                self.check_json_from_value(target_hty, &args[0], span)
+            }
             BuiltinCall::RefNew => {
                 if args.len() != 1 {
                     return self.g.err("Ref::new の引数は 1 個です", span);

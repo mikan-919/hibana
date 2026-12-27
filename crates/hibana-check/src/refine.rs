@@ -386,6 +386,46 @@ impl<'a> GlobalCtx<'a> {
                 };
                 Ok(Expr::new(kind, PhysicalRep::Int(IntRep::Int64), span))
             }
+            SymTerm::Field(inner, fname) => {
+                let x = self.build_runtime_term_expr(
+                    inner,
+                    binder,
+                    val_local,
+                    val_rep,
+                    sym_to_local,
+                    span,
+                )?;
+                let PhysicalRep::Struct(sid) = x.rep else {
+                    return self.err(
+                        "refine<T> 内のフィールド参照対象が構造体ではありません",
+                        span,
+                    );
+                };
+                let Some(sdef) = self.core_structs.iter().find(|s| s.id == sid) else {
+                    return self.err("refine<T> 内の構造体定義が見つかりません", span);
+                };
+                let Some((f_idx, (_, f_rep))) = sdef
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (n, _))| n == fname)
+                else {
+                    return self.err(
+                        format!("refine<T> 内の構造体にフィールド {fname} がありません"),
+                        span,
+                    );
+                };
+                let f_rep = f_rep.clone();
+                Ok(Expr::new(
+                    ExprKind::FieldGet {
+                        base: Box::new(x),
+                        struct_id: sid,
+                        field_index: f_idx,
+                    },
+                    f_rep,
+                    span,
+                ))
+            }
             SymTerm::Neg(x) => {
                 let inner = self.build_runtime_term_expr(
                     x,

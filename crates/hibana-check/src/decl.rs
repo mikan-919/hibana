@@ -7,14 +7,13 @@ use hibana_core::{
     HandlerId, IntRep, LocalId, PhysicalRep, StructDef, StructId,
 };
 use hibana_hir::{
-    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT, BuiltinCall, HirEffectItem,
-    HirEnum, HirEnumId, HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirFnId,
-    HirLocalId, HirProgram, HirStruct, HirStructId, HirTrait, HirType, HirTypeAlias, HirTypeKind,
-    HirWithReq, ModuleId, TraitId, TypeAliasId, UnaryOp,
+    BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT, HirEffectItem, HirEnum,
+    HirEnumId, HirExternFn, HirExternFnId, HirFn, HirFnId, HirLocalId, HirProgram, HirStruct,
+    HirStructId, HirTrait, HirType, HirTypeAlias, HirTypeKind, HirWithReq, ModuleId, TraitId,
+    TypeAliasId,
 };
 use hibana_span::{Error, R, Span};
 use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
 
 /// 単相化待ちのジョブ。
 #[derive(Clone)]
@@ -133,6 +132,8 @@ pub struct GlobalCtx<'a> {
 
     pub non_generic_effects: HashMap<HirFnId, BTreeSet<EffectInst>>,
     pub coerce_helpers: HashMap<(PhysicalRep, PhysicalRep), FnId>,
+    pub json_encoders: HashMap<String, FnId>,
+    pub json_decoders: HashMap<String, FnId>,
     pub worklist: Vec<MonoJob>,
     pub core_functions: Vec<Function>,
 }
@@ -198,6 +199,8 @@ impl<'a> GlobalCtx<'a> {
             mono_default_methods: HashMap::new(),
             non_generic_effects: HashMap::new(),
             coerce_helpers: HashMap::new(),
+            json_encoders: HashMap::new(),
+            json_decoders: HashMap::new(),
             worklist: Vec::new(),
             core_functions: Vec::new(),
         }
@@ -487,77 +490,6 @@ impl<'a> GlobalCtx<'a> {
             }
         }
         Ok((effs, ep_set))
-    }
-
-    pub fn eval_refinement_pred(
-        &mut self,
-        expr: &HirExpr,
-        syms: &HashMap<HirLocalId, SymTerm>,
-    ) -> R<SymTerm> {
-        use hibana_core::CmpOp;
-        use hibana_hir::BinaryOp;
-        match &expr.kind {
-            HirExprKind::Int(n) => Ok(SymTerm::Int(i128::from(*n))),
-            HirExprKind::Float(x) => Ok(SymTerm::float(*x)),
-            HirExprKind::Bool(b) => Ok(SymTerm::Bool(*b)),
-            HirExprKind::Str(s) => Ok(SymTerm::Str(s.as_str().into())),
-            HirExprKind::Local(id) => syms.get(id).cloned().ok_or_else(|| {
-                Error::new("細分化型の条件内で参照できない変数です")
-                    .at(expr.span)
-                    .with_sources(&self.hir.sources)
-            }),
-            HirExprKind::Unary { op, expr: inner } => {
-                let x = self.eval_refinement_pred(inner, syms)?;
-                match op {
-                    UnaryOp::Neg => Ok(SymTerm::neg(x)),
-                    UnaryOp::Not => Ok(SymTerm::not(x)),
-                }
-            }
-            HirExprKind::Binary { op, lhs, rhs } => {
-                let a = self.eval_refinement_pred(lhs, syms)?;
-                let b = self.eval_refinement_pred(rhs, syms)?;
-                match op {
-                    BinaryOp::Add => Ok(SymTerm::add(a, b)),
-                    BinaryOp::Sub => Ok(SymTerm::sub(a, b)),
-                    BinaryOp::Mul => Ok(SymTerm::mul(a, b)),
-                    BinaryOp::Eq => Ok(SymTerm::cmp(CmpOp::Eq, a, b)),
-                    BinaryOp::Ne => Ok(SymTerm::cmp(CmpOp::Ne, a, b)),
-                    BinaryOp::Lt => Ok(SymTerm::cmp(CmpOp::Lt, a, b)),
-                    BinaryOp::Le => Ok(SymTerm::cmp(CmpOp::Le, a, b)),
-                    BinaryOp::Gt => Ok(SymTerm::cmp(CmpOp::Gt, a, b)),
-                    BinaryOp::Ge => Ok(SymTerm::cmp(CmpOp::Ge, a, b)),
-                    BinaryOp::And => Ok(SymTerm::and(a, b)),
-                    BinaryOp::Or => Ok(SymTerm::or(a, b)),
-                    BinaryOp::Div | BinaryOp::Rem | BinaryOp::Pow => {
-                        self.err("細分化型の条件内では /・%・** は使えません", expr.span)
-                    }
-                }
-            }
-            HirExprKind::CallBuiltin {
-                builtin: BuiltinCall::Len,
-                args,
-            } if args.len() == 1 => {
-                let inner = self.eval_refinement_pred(&args[0], syms)?;
-                Ok(match inner {
-                    SymTerm::Str(s) => SymTerm::Int(s.chars().count() as i128),
-                    other => SymTerm::Len(Rc::new(other)),
-                })
-            }
-            HirExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-                ..
-            } if method == "len" && args.is_empty() => {
-                let inner = self.eval_refinement_pred(receiver, syms)?;
-                Ok(SymTerm::Len(Rc::new(inner)))
-            }
-            HirExprKind::Field { base, field } => {
-                let inner = self.eval_refinement_pred(base, syms)?;
-                Ok(SymTerm::Field(Rc::new(inner), field.clone()))
-            }
-            _ => self.err("細分化型の条件に書けない式です", expr.span),
-        }
     }
 
     /// 具体 `Ty` から物理表現 `PhysicalRep` を確定し、必要に応じて `StructDef` / `EnumDef` を単相化生成する。
