@@ -3,6 +3,7 @@
 //! `hibana` 単一バイナリだけあれば、事前学習コーパスを持たないどの LLM / エージェントでも
 //! CLI 上から `hibana instruction [topic...]` を叩いて文法・証明規則・ビルド手順を学び自走できる。
 
+use crate::instruction_lsp::TOPIC_LSP;
 use crate::instruction_sql::TOPIC_SQL;
 use hibana_span::{Error, R};
 
@@ -664,6 +665,11 @@ pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
         summary: "Linux ELF64 / Windows .exe / WASM (--exports) / JS extern FFI とビルドスクリプト",
         body: TOPIC_TARGETS,
     },
+    InstructionTopic {
+        slug: "lsp",
+        summary: "ゼロ依存 hibana lsp (.hb / .spec.hb / .sql 横断の即時証明・定義ジャンプ) と Zed 連携",
+        body: TOPIC_LSP,
+    },
 ];
 
 /// 指定されたトピック引数リストから説明書テキストを組み立てる。
@@ -706,6 +712,7 @@ pub fn render_instructions(args: &[String]) -> R<String> {
                     "std" | "lib" | "test" | "testing" => "stdlib",
                     "sql" | "db" | "sqlite" | "d1" => "sql",
                     "target" | "build" | "wasm" | "native" | "js" | "ffi" | "extern" => "targets",
+                    "lsp" | "ide" | "editor" | "zed" => "lsp",
                     other => other,
                 };
                 let Some(topic) = INSTRUCTION_TOPICS.iter().find(|t| t.slug == normalized) else {

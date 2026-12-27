@@ -13,7 +13,8 @@ const USAGE: &str = "\
   hibana build <ファイル.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <出力先|->]
   hibana test <ファイル.hb...>
   hibana fmt <ファイル.hb...>
-  hibana instruction [syntax|refine|verify|effects|macros|stdlib|sql|targets|all|--list|--skill-md]";
+  hibana lsp
+  hibana instruction [syntax|refine|verify|effects|macros|stdlib|sql|targets|lsp|all|--list|--skill-md]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -27,11 +28,21 @@ fn main() {
         [cmd, topics @ ..] if matches!(cmd.as_str(), "instruction" | "instructions") => {
             run_instruction_cmd(topics);
         }
+        [cmd] if cmd == "lsp" => {
+            process::exit(hibana::lsp::run_stdio_server());
+        }
         [path, prog_args @ ..]
             if !path.starts_with('-')
                 && !matches!(
                     path.as_str(),
-                    "check" | "verify" | "build" | "test" | "fmt" | "instruction" | "instructions"
+                    "check"
+                        | "verify"
+                        | "build"
+                        | "test"
+                        | "fmt"
+                        | "lsp"
+                        | "instruction"
+                        | "instructions"
                 ) =>
         {
             run_eval(path, prog_args);
