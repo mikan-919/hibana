@@ -591,8 +591,12 @@ fn lsp_symbol_kind(k: IdeSymbolKind) -> i64 {
         IdeSymbolKind::Field => 8,
         IdeSymbolKind::Enum => 10,
         IdeSymbolKind::Trait | IdeSymbolKind::Capability => 11,
-        IdeSymbolKind::Function | IdeSymbolKind::Verify | IdeSymbolKind::Test => 12,
+        IdeSymbolKind::Function
+        | IdeSymbolKind::Verify
+        | IdeSymbolKind::Test
+        | IdeSymbolKind::Macro => 12,
         IdeSymbolKind::Variable | IdeSymbolKind::Parameter => 13,
+        IdeSymbolKind::Syntax => 14,
         IdeSymbolKind::Variant => 22,
         IdeSymbolKind::Struct => 23,
         IdeSymbolKind::TypeAlias => 26,
@@ -608,6 +612,7 @@ fn lsp_completion_kind(k: IdeSymbolKind) -> i64 {
         IdeSymbolKind::Trait | IdeSymbolKind::Capability => 8,
         IdeSymbolKind::Module => 9,
         IdeSymbolKind::Enum => 13,
+        IdeSymbolKind::Macro | IdeSymbolKind::Syntax => 15,
         IdeSymbolKind::Variant => 20,
         IdeSymbolKind::Struct | IdeSymbolKind::TypeAlias => 22,
     }

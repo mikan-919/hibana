@@ -213,12 +213,12 @@ fn find_code_ident_offset(slice: &str, ident: &str, find_last: bool) -> Option<u
             }
             continue;
         }
-        if rest.starts_with(ident) {
+        if let Some(after_ident) = rest.strip_prefix(ident) {
             let prev_ok = slice[..i]
                 .chars()
                 .next_back()
                 .is_none_or(|c| !is_ident_continue(c));
-            let next_ok = rest[ident.len()..]
+            let next_ok = after_ident
                 .chars()
                 .next()
                 .is_none_or(|c| !is_ident_continue(c));

@@ -392,8 +392,36 @@ fn lsp_utf16_cjk_emoji_hover_and_jump_into_sql_line() {
         .and_then(Json::as_i64);
     assert_eq!(def_line, Some(1), "expected 0-based line 1 in queries.sql");
 
-    // 5 行目 (0-based): `    let tag: Byte = 7` のホバーに物理表現 `uint8` が含まれる
-    let byte_hover = client.request(
+    // 5 行目 (0-based): `let tag: Byte = 7` の `tag` および `Byte` のホバーに物理表現 `uint8` が含まれ、`:` 直後の空白では親関数へ誤フォールバックしない
+    let line5 = app_text.lines().nth(5).unwrap();
+    let tag_col = line5.find("tag").unwrap() as i64;
+    let byte_ty_col = line5.find("Byte").unwrap() as i64;
+    let space_col = line5.find(": Byte").unwrap() as i64 + 1;
+    for col in [tag_col, byte_ty_col] {
+        let byte_hover = client.request(
+            "textDocument/hover",
+            Json::obj(vec![
+                (
+                    "textDocument",
+                    Json::obj(vec![("uri", Json::Str(app_uri.clone()))]),
+                ),
+                (
+                    "position",
+                    Json::obj(vec![("line", Json::Int(5)), ("character", Json::Int(col))]),
+                ),
+            ]),
+        );
+        let bh_val = byte_hover
+            .get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(Json::as_str)
+            .expect("Byte hover");
+        assert!(
+            bh_val.contains("uint8"),
+            "expected uint8 physical rep in hover at col {col}: {bh_val}"
+        );
+    }
+    let ws_hover = client.request(
         "textDocument/hover",
         Json::obj(vec![
             (
@@ -402,18 +430,16 @@ fn lsp_utf16_cjk_emoji_hover_and_jump_into_sql_line() {
             ),
             (
                 "position",
-                Json::obj(vec![("line", Json::Int(5)), ("character", Json::Int(8))]),
+                Json::obj(vec![
+                    ("line", Json::Int(5)),
+                    ("character", Json::Int(space_col)),
+                ]),
             ),
         ]),
     );
-    let bh_val = byte_hover
-        .get("contents")
-        .and_then(|c| c.get("value"))
-        .and_then(Json::as_str)
-        .expect("Byte hover");
     assert!(
-        bh_val.contains("uint8"),
-        "expected uint8 physical rep in hover: {bh_val}"
+        ws_hover.is_null(),
+        "whitespace inside function body must not fall back to enclosing fn hover: {ws_hover:?}"
     );
 
     client.shutdown_and_exit();
@@ -532,6 +558,229 @@ fn lsp_completion_formatting_semantic_tokens_and_clean_shutdown() {
     assert_eq!(edit_arr.len(), 1);
     let new_text = edit_arr[0].get("newText").and_then(Json::as_str).unwrap();
     assert_eq!(new_text, hibana::format_source(messy_src).unwrap());
+
+    client.shutdown_and_exit();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lsp_custom_macro_quote_branch_docstrings_and_no_parent_scope_leak() {
+    let dir = make_temp_dir("macro_quote_doc");
+    let main_path = dir.join("macro_demo.hb");
+    let main_uri = path_to_file_uri(&main_path);
+    let src = "\
+use std -> *
+
+/// 注釈タグの構文規則
+syntax Annotation = '@' ~ ident:Ident ~ '(' name:String ')'
+
+/// タグ種別に応じてブロックを装飾展開するマクロ
+macro TaggedBlock(ann:Annotation block:Block) {
+    if str_of(ann.ident) == 'section' {
+        quote {
+            /// セクション分岐: 見出し `${ann.name}` の開始・終了ログを出力します
+            put('[section] ' + ${ann.name})
+            $block
+        }
+    } else {
+        quote {
+            /// 汎用タグ分岐: `@${ann.ident}` (${ann.name}) としてそのまま実行します
+            $block
+        }
+    }
+}
+
+/// 2つの整数を加算して返す関数
+pub fn add_pair(a: int, b: int) -> int with {} {
+    a + b
+}
+
+fn main() {
+    let v = add_pair(10, 20)
+    @section('math test') {
+        put(v.to_string())
+    }
+    @memo('draft note') {
+        put('done')
+    }
+}
+";
+    fs::write(&main_path, src).unwrap();
+
+    let mut client = LspTestClient::spawn();
+    let _ = client.request(
+        "initialize",
+        Json::obj(vec![("capabilities", Json::obj(vec![]))]),
+    );
+    client.notify("initialized", Json::obj(vec![]));
+    client.did_open(&main_uri, "hibana", 1, src);
+    client.sync_diagnostics(&main_uri);
+    assert!(
+        client.diags_for(&main_uri).is_empty(),
+        "unexpected diags: {:?}",
+        client.diags_for(&main_uri)
+    );
+
+    let find_line_col = |needle: &str| -> (i64, i64) {
+        for (idx, line) in src.lines().enumerate() {
+            if let Some(byte_pos) = line.find(needle) {
+                let col: u32 = line[..byte_pos].chars().map(|c| c.len_utf16() as u32).sum();
+                return (idx as i64, col as i64);
+            }
+        }
+        panic!("needle not found: {needle}");
+    };
+
+    // 1. `@section` にホバーすると `fn main()` に誤フォールバックせず、
+    //    `macro TaggedBlock` のシグネチャ・外側 `///`・`section` 側の `quote { /// ... }` 分岐展開テキストが返る
+    let (sec_line, sec_col) = find_line_col("@section");
+    let sec_hover = client.request(
+        "textDocument/hover",
+        Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
+            ),
+            (
+                "position",
+                Json::obj(vec![
+                    ("line", Json::Int(sec_line)),
+                    ("character", Json::Int(sec_col + 3)),
+                ]),
+            ),
+        ]),
+    );
+    let sec_md = sec_hover
+        .get("contents")
+        .and_then(|c| c.get("value"))
+        .and_then(Json::as_str)
+        .expect("@section hover markdown");
+    assert!(
+        !sec_md.contains("fn main"),
+        "must not leak enclosing fn main: {sec_md}"
+    );
+    assert!(sec_md.contains("macro TaggedBlock"), "sec_md={sec_md}");
+    assert!(
+        sec_md.contains("タグ種別に応じてブロックを装飾展開するマクロ"),
+        "missing outer macro docstring: {sec_md}"
+    );
+    assert!(
+        sec_md.contains("セクション分岐: 見出し `math test` の開始・終了ログを出力します"),
+        "missing interpolated quote branch docstring: {sec_md}"
+    );
+    assert!(
+        !sec_md.contains("汎用タグ分岐"),
+        "must not include unselected quote branch docstring: {sec_md}"
+    );
+
+    // `@section` で定義ジャンプすると `macro TaggedBlock` の宣言行へ飛ぶ
+    let (macro_decl_line, _) = find_line_col("macro TaggedBlock");
+    let sec_def = client.request(
+        "textDocument/definition",
+        Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
+            ),
+            (
+                "position",
+                Json::obj(vec![
+                    ("line", Json::Int(sec_line)),
+                    ("character", Json::Int(sec_col + 3)),
+                ]),
+            ),
+        ]),
+    );
+    let def_line = sec_def
+        .get("range")
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert_eq!(def_line, Some(macro_decl_line));
+
+    // 2. `@memo` にホバーすると else 側の `quote { /// ... }` 分岐展開テキスト（`@memo` / `draft note`）に切り替わる
+    let (memo_line, memo_col) = find_line_col("@memo");
+    let memo_hover = client.request(
+        "textDocument/hover",
+        Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
+            ),
+            (
+                "position",
+                Json::obj(vec![
+                    ("line", Json::Int(memo_line)),
+                    ("character", Json::Int(memo_col + 2)),
+                ]),
+            ),
+        ]),
+    );
+    let memo_md = memo_hover
+        .get("contents")
+        .and_then(|c| c.get("value"))
+        .and_then(Json::as_str)
+        .expect("@memo hover markdown");
+    assert!(
+        memo_md.contains("タグ種別に応じてブロックを装飾展開するマクロ"),
+        "memo_md={memo_md}"
+    );
+    assert!(
+        memo_md.contains("汎用タグ分岐: `@memo` (draft note) としてそのまま実行します"),
+        "memo_md={memo_md}"
+    );
+    assert!(!memo_md.contains("セクション分岐"), "memo_md={memo_md}");
+
+    // 3. マクロブロック内部の `v` や通常の `add_pair` 呼び出しではそれぞれの型・関数の `///` docstring が出る
+    let (call_line, call_col) = find_line_col("add_pair(10");
+    let fn_hover = client.request(
+        "textDocument/hover",
+        Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
+            ),
+            (
+                "position",
+                Json::obj(vec![
+                    ("line", Json::Int(call_line)),
+                    ("character", Json::Int(call_col + 2)),
+                ]),
+            ),
+        ]),
+    );
+    let fn_md = fn_hover
+        .get("contents")
+        .and_then(|c| c.get("value"))
+        .and_then(Json::as_str)
+        .expect("add_pair hover");
+    assert!(
+        fn_md.contains("2つの整数を加算して返す関数"),
+        "fn_md={fn_md}"
+    );
+
+    // 数値リテラル `10` 上では `add_pair` や `let v` や `fn main` に誤爆せず Null を返す
+    let (_, lit_col) = find_line_col("10, 20");
+    let lit_hover = client.request(
+        "textDocument/hover",
+        Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
+            ),
+            (
+                "position",
+                Json::obj(vec![
+                    ("line", Json::Int(call_line)),
+                    ("character", Json::Int(lit_col + 1)),
+                ]),
+            ),
+        ]),
+    );
+    assert!(
+        lit_hover.is_null(),
+        "numeric literal inside call must not trigger callee/fn hover: {lit_hover:?}"
+    );
 
     client.shutdown_and_exit();
     let _ = fs::remove_dir_all(&dir);

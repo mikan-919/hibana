@@ -4,6 +4,8 @@
 # Added by cargo
 
 /target
+/editors/*/target/
+/editors/*/Cargo.lock
 /apps/cms/dist/
 /apps/cms/data/
 /examples/dist/

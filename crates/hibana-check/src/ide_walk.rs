@@ -6,6 +6,11 @@ use crate::ide_fmt::{
     TypePrintNames, format_alias_hover, format_enum_hover, format_struct_hover, module_origin_note,
     trait_name_in_hir, try_compute_rep_display,
 };
+use crate::ide_span::{
+    append_doc_md, assign_name_span, callee_head_span, decl_name_span, doc_for_span,
+    effect_call_span, field_decl_span_and_doc, let_name_span, member_after_dot_span,
+    resolve_method_call_hover, source_for, struct_lit_field_span,
+};
 use hibana_hir::{
     BuiltinCall, HirBlock, HirEnumId, HirExpr, HirExprKind, HirFnId, HirLocalId, HirPat,
     HirPatKind, HirStmt, HirStructId, HirType, HirTypeKind,
@@ -23,7 +28,7 @@ pub(crate) struct LocalInfo {
 }
 
 pub(crate) fn index_hir_type(
-    cx: &GlobalCtx<'_>,
+    cx: &mut GlobalCtx<'_>,
     tp: &TypePrintNames<'_>,
     ty: &HirType,
     out: &mut IdeAnalysis,
@@ -33,14 +38,19 @@ pub(crate) fn index_hir_type(
     }
     match &ty.kind {
         HirTypeKind::Struct(sid, args) => {
-            if let Some(&s) = cx.structs_hir.get(sid) {
+            if let Some(&s) = cx.structs_hir.get(sid)
+                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &s.name)
+            {
                 let mut md = format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s));
+                let doc = doc_for_span(cx.hir, s.span);
+                append_doc_md(&mut md, doc.as_deref());
                 if let Some(note) = module_origin_note(cx.hir, s.module) {
-                    md.push_str(&format!("\n{note}"));
+                    md.push_str(&format!("\n\n{note}"));
                 }
+                let def_sp = decl_name_span(cx.hir, s.span, &s.name, false);
                 out.occurrences.push(IdeOccurrence {
-                    span: ty.span,
-                    def_span: s.span,
+                    span: head_sp,
+                    def_span: def_sp,
                     hover_markdown: md,
                     is_def: false,
                 });
@@ -50,11 +60,17 @@ pub(crate) fn index_hir_type(
             }
         }
         HirTypeKind::Enum(eid, args) => {
-            if let Some(&e) = cx.enums_hir.get(eid) {
+            if let Some(&e) = cx.enums_hir.get(eid)
+                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &e.name)
+            {
+                let mut md = format!("```hibana\n{}\n```", format_enum_hover(cx.hir, e));
+                let doc = doc_for_span(cx.hir, e.span);
+                append_doc_md(&mut md, doc.as_deref());
+                let def_sp = decl_name_span(cx.hir, e.span, &e.name, false);
                 out.occurrences.push(IdeOccurrence {
-                    span: ty.span,
-                    def_span: e.span,
-                    hover_markdown: format!("```hibana\n{}\n```", format_enum_hover(cx.hir, e)),
+                    span: head_sp,
+                    def_span: def_sp,
+                    hover_markdown: md,
                     is_def: false,
                 });
             }
@@ -63,11 +79,20 @@ pub(crate) fn index_hir_type(
             }
         }
         HirTypeKind::Alias(aid, args) => {
-            if let Some(&a) = cx.aliases.get(aid) {
+            if let Some(&a) = cx.aliases.get(aid)
+                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &a.name)
+            {
+                let mut md = format!("```hibana\n{}\n```", format_alias_hover(cx.hir, a));
+                if let Some(rep_s) = try_compute_rep_display(cx, &a.ty) {
+                    md.push_str(&format!("\n物理表現: `{rep_s}`"));
+                }
+                let doc = doc_for_span(cx.hir, a.span);
+                append_doc_md(&mut md, doc.as_deref());
+                let def_sp = decl_name_span(cx.hir, a.span, &a.name, false);
                 out.occurrences.push(IdeOccurrence {
-                    span: ty.span,
-                    def_span: a.span,
-                    hover_markdown: format!("```hibana\n{}\n```", format_alias_hover(cx.hir, a)),
+                    span: head_sp,
+                    def_span: def_sp,
+                    hover_markdown: md,
                     is_def: false,
                 });
             }
@@ -124,31 +149,39 @@ pub(crate) fn walk_block(
                 if let Some(r) = &rep_s {
                     hover.push_str(&format!("\n物理表現: `{r}`"));
                 }
-                out.occurrences.push(IdeOccurrence {
-                    span: *span,
-                    def_span: *span,
-                    hover_markdown: hover,
-                    is_def: true,
-                });
+                let rhs_off = ty
+                    .as_ref()
+                    .map(|t| t.span.start.offset)
+                    .unwrap_or(init.span.start.offset);
+                let var_sp_opt = let_name_span(cx.hir, *span, name, rhs_off);
+                let def_sp = var_sp_opt.unwrap_or_default();
+                if let Some(var_sp) = var_sp_opt {
+                    out.occurrences.push(IdeOccurrence {
+                        span: var_sp,
+                        def_span: var_sp,
+                        hover_markdown: hover,
+                        is_def: true,
+                    });
+                    out.scope_locals.push(IdeScopeLocal {
+                        scope_span: block.span,
+                        def_span: var_sp,
+                        name: name.clone(),
+                        mutable: *mutable,
+                        ty_display: ty_s.clone(),
+                        rep_display: rep_s.clone(),
+                    });
+                }
                 locals.insert(
                     *id,
                     LocalInfo {
-                        def_span: *span,
+                        def_span: def_sp,
                         name: name.clone(),
                         mutable: *mutable,
                         hir_ty: chosen_ty,
-                        ty_display: ty_s.clone(),
-                        rep_display: rep_s.clone(),
+                        ty_display: ty_s,
+                        rep_display: rep_s,
                     },
                 );
-                out.scope_locals.push(IdeScopeLocal {
-                    scope_span: block.span,
-                    def_span: *span,
-                    name: name.clone(),
-                    mutable: *mutable,
-                    ty_display: ty_s,
-                    rep_display: rep_s,
-                });
             }
             HirStmt::LetPat { pat, init, .. } => {
                 let init_ty = walk_expr(cx, tp, locals, fn_hovers, init, out);
@@ -160,10 +193,13 @@ pub(crate) fn walk_block(
                 span,
                 ..
             } => {
-                if let Some(info) = locals.get(target) {
+                if let Some(info) = locals.get(target)
+                    && let Some(lhs_sp) =
+                        assign_name_span(cx.hir, *span, &info.name, value.span.start.offset)
+                {
                     let kw = if info.mutable { "let mut" } else { "let" };
                     out.occurrences.push(IdeOccurrence {
-                        span: *span,
+                        span: lhs_sp,
                         def_span: info.def_span,
                         hover_markdown: format!(
                             "```hibana\n{kw} {}: {}\n```",
@@ -216,40 +252,57 @@ fn walk_pat(
             if let Some(r) = &rep_s {
                 hover.push_str(&format!("\n物理表現: `{r}`"));
             }
-            out.occurrences.push(IdeOccurrence {
-                span: pat.span,
-                def_span: pat.span,
-                hover_markdown: hover,
-                is_def: true,
+            let is_surface = source_for(cx.hir, pat.span).is_none_or(|src| {
+                src.get(pat.span.start.offset as usize..pat.span.end.offset as usize)
+                    == Some(name.as_str())
             });
-            locals.insert(
-                *id,
-                LocalInfo {
+            let def_sp = if is_surface {
+                pat.span
+            } else {
+                Span::default()
+            };
+            if is_surface {
+                out.occurrences.push(IdeOccurrence {
+                    span: pat.span,
+                    def_span: pat.span,
+                    hover_markdown: hover,
+                    is_def: true,
+                });
+                out.scope_locals.push(IdeScopeLocal {
+                    scope_span,
                     def_span: pat.span,
                     name: name.clone(),
                     mutable: false,
-                    hir_ty: scrut_ty.cloned(),
                     ty_display: ty_s.clone(),
                     rep_display: rep_s.clone(),
+                });
+            }
+            locals.insert(
+                *id,
+                LocalInfo {
+                    def_span: def_sp,
+                    name: name.clone(),
+                    mutable: false,
+                    hir_ty: scrut_ty.cloned(),
+                    ty_display: ty_s,
+                    rep_display: rep_s,
                 },
             );
-            out.scope_locals.push(IdeScopeLocal {
-                scope_span,
-                def_span: pat.span,
-                name: name.clone(),
-                mutable: false,
-                ty_display: ty_s,
-                rep_display: rep_s,
-            });
         }
         HirPatKind::Struct { struct_id, fields } => {
             if let Some(&s) = cx.structs_hir.get(struct_id) {
-                out.occurrences.push(IdeOccurrence {
-                    span: pat.span,
-                    def_span: s.span,
-                    hover_markdown: format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s)),
-                    is_def: false,
-                });
+                if let Some(head_sp) = callee_head_span(cx.hir, pat.span, &s.name) {
+                    let mut md = format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s));
+                    let doc = doc_for_span(cx.hir, s.span);
+                    append_doc_md(&mut md, doc.as_deref());
+                    let def_sp = decl_name_span(cx.hir, s.span, &s.name, false);
+                    out.occurrences.push(IdeOccurrence {
+                        span: head_sp,
+                        def_span: def_sp,
+                        hover_markdown: md,
+                        is_def: false,
+                    });
+                }
                 let s_fields: Vec<HirType> = s.fields.iter().map(|(_, t)| t.clone()).collect();
                 for (idx, fp) in fields.iter().enumerate() {
                     walk_pat(cx, tp, locals, fp, s_fields.get(idx), scope_span, out);
@@ -265,16 +318,21 @@ fn walk_pat(
                 && let Some(v) = e.variants.get(*variant_index)
             {
                 let v_span = if v.span.start.line > 0 {
-                    v.span
+                    decl_name_span(cx.hir, v.span, &v.name, false)
                 } else {
-                    e.span
+                    decl_name_span(cx.hir, e.span, &e.name, false)
                 };
-                out.occurrences.push(IdeOccurrence {
-                    span: pat.span,
-                    def_span: v_span,
-                    hover_markdown: format!("```hibana\n{}::{}\n```", e.name, v.name),
-                    is_def: false,
-                });
+                if let Some(head_sp) = callee_head_span(cx.hir, pat.span, &v.name) {
+                    let mut md = format!("```hibana\n{}::{}\n```", e.name, v.name);
+                    let doc = doc_for_span(cx.hir, v.span);
+                    append_doc_md(&mut md, doc.as_deref());
+                    out.occurrences.push(IdeOccurrence {
+                        span: head_sp,
+                        def_span: v_span,
+                        hover_markdown: md,
+                        is_def: false,
+                    });
+                }
                 let subst_args: Vec<HirType> = match scrut_ty.map(|t| &t.kind) {
                     Some(HirTypeKind::Enum(seid, args)) if seid == enum_id => args.clone(),
                     _ => Vec::new(),
@@ -329,7 +387,7 @@ fn subst_hir_type(ty: &HirType, map: &HashMap<hibana_hir::TypeParamId, HirType>)
     }
 }
 
-fn unwrap_base_type<'a>(cx: &'a GlobalCtx<'_>, mut ty: &'a HirType) -> &'a HirType {
+pub(crate) fn unwrap_base_type<'a>(cx: &'a GlobalCtx<'_>, mut ty: &'a HirType) -> &'a HirType {
     loop {
         match &ty.kind {
             HirTypeKind::Refine { base, .. } => ty = base,
@@ -367,17 +425,23 @@ fn walk_expr(
         HirExprKind::Str(_) => mk_prim(HirTypeKind::Str),
         HirExprKind::Local(id) => {
             if let Some(info) = locals.get(id) {
-                let kw = if info.mutable { "let mut" } else { "let" };
-                let mut md = format!("```hibana\n{kw} {}: {}\n```", info.name, info.ty_display);
-                if let Some(r) = &info.rep_display {
-                    md.push_str(&format!("\n物理表現: `{r}`"));
-                }
-                out.occurrences.push(IdeOccurrence {
-                    span: expr.span,
-                    def_span: info.def_span,
-                    hover_markdown: md,
-                    is_def: false,
+                let is_surface = source_for(cx.hir, expr.span).is_none_or(|src| {
+                    src.get(expr.span.start.offset as usize..expr.span.end.offset as usize)
+                        == Some(info.name.as_str())
                 });
+                if is_surface {
+                    let kw = if info.mutable { "let mut" } else { "let" };
+                    let mut md = format!("```hibana\n{kw} {}: {}\n```", info.name, info.ty_display);
+                    if let Some(r) = &info.rep_display {
+                        md.push_str(&format!("\n物理表現: `{r}`"));
+                    }
+                    out.occurrences.push(IdeOccurrence {
+                        span: expr.span,
+                        def_span: info.def_span,
+                        hover_markdown: md,
+                        is_def: false,
+                    });
+                }
                 info.hir_ty.clone()
             } else {
                 None
@@ -387,12 +451,15 @@ fn walk_expr(
             if let Some(&hfn) = cx.fns_hir.get(fid)
                 && let Some((_, md)) = fn_hovers.get(fid)
             {
-                out.occurrences.push(IdeOccurrence {
-                    span: expr.span,
-                    def_span: hfn.span,
-                    hover_markdown: md.clone(),
-                    is_def: false,
-                });
+                if let Some(head_sp) = callee_head_span(cx.hir, expr.span, &hfn.name) {
+                    let def_sp = decl_name_span(cx.hir, hfn.span, &hfn.name, true);
+                    out.occurrences.push(IdeOccurrence {
+                        span: head_sp,
+                        def_span: def_sp,
+                        hover_markdown: md.clone(),
+                        is_def: false,
+                    });
+                }
                 Some(hfn.ret.clone())
             } else {
                 None
@@ -410,10 +477,13 @@ fn walk_expr(
                 walk_expr(cx, tp, locals, fn_hovers, a, out);
             }
             if let Some(&hfn) = cx.fns_hir.get(callee) {
-                if let Some((_, md)) = fn_hovers.get(callee) {
+                if let Some((_, md)) = fn_hovers.get(callee)
+                    && let Some(head_sp) = callee_head_span(cx.hir, expr.span, &hfn.name)
+                {
+                    let def_sp = decl_name_span(cx.hir, hfn.span, &hfn.name, true);
                     out.occurrences.push(IdeOccurrence {
-                        span: expr.span,
-                        def_span: hfn.span,
+                        span: head_sp,
+                        def_span: def_sp,
                         hover_markdown: md.clone(),
                         is_def: false,
                     });
@@ -443,24 +513,29 @@ fn walk_expr(
                     .collect();
                 let resolved_fty = subst_hir_type(fty, &tmap);
                 let fty_s = tp.fmt_type(&resolved_fty);
-                let def_sp = if fty.span.start.line > 0 {
-                    fty.span
+                let (def_sp, f_doc) = if s.is_tuple || fty.span.start.line == 0 {
+                    (decl_name_span(cx.hir, s.span, &s.name, false), None)
                 } else {
-                    s.span
+                    field_decl_span_and_doc(cx.hir, s.span, s.span.start.offset, field, fty.span)
                 };
-                let mut md = format!("```hibana\n{}.{field}: {fty_s}\n```", s.name);
-                if let Some(r) = try_compute_rep_display(cx, &resolved_fty) {
-                    md.push_str(&format!("\n物理表現: `{r}`"));
+                if let Some(mem_sp) =
+                    member_after_dot_span(cx.hir, expr.span, base.span.end.offset, field)
+                {
+                    let mut md = format!("```hibana\n{}.{field}: {fty_s}\n```", s.name);
+                    if let Some(r) = try_compute_rep_display(cx, &resolved_fty) {
+                        md.push_str(&format!("\n物理表現: `{r}`"));
+                    }
+                    append_doc_md(&mut md, f_doc.as_deref());
+                    if let Some(note) = module_origin_note(cx.hir, s.module) {
+                        md.push_str(&format!("\n\n{note}"));
+                    }
+                    out.occurrences.push(IdeOccurrence {
+                        span: mem_sp,
+                        def_span: def_sp,
+                        hover_markdown: md,
+                        is_def: false,
+                    });
                 }
-                if let Some(note) = module_origin_note(cx.hir, s.module) {
-                    md.push_str(&format!("\n{note}"));
-                }
-                out.occurrences.push(IdeOccurrence {
-                    span: expr.span,
-                    def_span: def_sp,
-                    hover_markdown: md,
-                    is_def: false,
-                });
                 return Some(resolved_fty);
             }
             None
@@ -472,26 +547,27 @@ fn walk_expr(
             type_args,
             args,
         } => {
-            let _recv_ty = walk_expr(cx, tp, locals, fn_hovers, receiver, out);
+            let recv_ty = walk_expr(cx, tp, locals, fn_hovers, receiver, out);
             for ta in type_args {
                 index_hir_type(cx, tp, ta, out);
             }
             for a in args {
                 walk_expr(cx, tp, locals, fn_hovers, a, out);
             }
-            if let Some(fids) = cx.visible_fns.get(&(*from_mod, method.clone()))
-                && let Some(&fid) = fids.first()
-                && let Some(&hfn) = cx.fns_hir.get(&fid)
+            if let Some((def_sp, md, ret_opt)) =
+                resolve_method_call_hover(cx, tp, recv_ty.as_ref(), *from_mod, method, fn_hovers)
             {
-                if let Some((_, md)) = fn_hovers.get(&fid) {
+                if let Some(mem_sp) =
+                    member_after_dot_span(cx.hir, expr.span, receiver.span.end.offset, method)
+                {
                     out.occurrences.push(IdeOccurrence {
-                        span: expr.span,
-                        def_span: hfn.span,
-                        hover_markdown: md.clone(),
+                        span: mem_sp,
+                        def_span: def_sp,
+                        hover_markdown: md,
                         is_def: false,
                     });
                 }
-                return Some(hfn.ret.clone());
+                return ret_opt;
             }
             None
         }
@@ -504,17 +580,48 @@ fn walk_expr(
             for ta in type_args {
                 index_hir_type(cx, tp, ta, out);
             }
-            for (_, fe) in fields {
-                walk_expr(cx, tp, locals, fn_hovers, fe, out);
-            }
-            if let Some(&s) = cx.structs_hir.get(&sid) {
-                let mut md = format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s));
-                if let Some(note) = module_origin_note(cx.hir, s.module) {
-                    md.push_str(&format!("\n{note}"));
+            let mut prev_off = expr.span.start.offset;
+            let s_opt = cx.structs_hir.get(&sid).copied();
+            for (fname, fe) in fields {
+                if let Some(s) = s_opt
+                    && !s.is_tuple
+                    && let Some((_, fty)) = s.fields.iter().find(|(n, _)| n == fname)
+                    && let Some(flbl_sp) =
+                        struct_lit_field_span(cx.hir, expr.span, prev_off, fname, fe.span)
+                {
+                    let (fdef_sp, f_doc) = field_decl_span_and_doc(
+                        cx.hir,
+                        s.span,
+                        s.span.start.offset,
+                        fname,
+                        fty.span,
+                    );
+                    let fty_s = tp.fmt_type(fty);
+                    let mut f_md = format!("```hibana\n{}.{fname}: {fty_s}\n```", s.name);
+                    append_doc_md(&mut f_md, f_doc.as_deref());
+                    out.occurrences.push(IdeOccurrence {
+                        span: flbl_sp,
+                        def_span: fdef_sp,
+                        hover_markdown: f_md,
+                        is_def: false,
+                    });
                 }
+                walk_expr(cx, tp, locals, fn_hovers, fe, out);
+                prev_off = fe.span.end.offset;
+            }
+            if let Some(s) = s_opt
+                && let Some(head_sp) = callee_head_span(cx.hir, expr.span, &s.name)
+            {
+                let mut md = format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s));
+                let doc = doc_for_span(cx.hir, s.span);
+                append_doc_md(&mut md, doc.as_deref());
+                if let Some(note) = module_origin_note(cx.hir, s.module) {
+                    md.push_str(&format!("\n\n{note}"));
+                }
+                let def_sp = decl_name_span(cx.hir, s.span, &s.name, false);
                 out.occurrences.push(IdeOccurrence {
-                    span: expr.span,
-                    def_span: s.span,
+                    span: head_sp,
+                    def_span: def_sp,
                     hover_markdown: md,
                     is_def: false,
                 });
@@ -539,16 +646,20 @@ fn walk_expr(
             }
             if let Some(&e) = cx.enums_hir.get(&eid)
                 && let Some(v) = e.variants.get(*variant_index)
+                && let Some(head_sp) = callee_head_span(cx.hir, expr.span, &v.name)
             {
                 let def_sp = if v.span.start.line > 0 {
-                    v.span
+                    decl_name_span(cx.hir, v.span, &v.name, false)
                 } else {
-                    e.span
+                    decl_name_span(cx.hir, e.span, &e.name, false)
                 };
+                let mut md = format!("```hibana\n{}::{}\n```", e.name, v.name);
+                let doc = doc_for_span(cx.hir, v.span);
+                append_doc_md(&mut md, doc.as_deref());
                 out.occurrences.push(IdeOccurrence {
-                    span: expr.span,
+                    span: head_sp,
                     def_span: def_sp,
-                    hover_markdown: format!("```hibana\n{}::{}\n```", e.name, v.name),
+                    hover_markdown: md,
                     is_def: false,
                 });
             }
@@ -573,21 +684,28 @@ fn walk_expr(
             let tname = trait_name_in_hir(cx.hir, *trait_id);
             let mut def_sp = Span::default();
             let mut ret_ty = None;
+            let mut op_doc = None;
             if let Some(&tr) = cx.traits_hir.get(trait_id) {
-                def_sp = tr.span;
+                def_sp = decl_name_span(cx.hir, tr.span, &tr.name, false);
                 if let Some(m) = tr.methods.iter().find(|m| m.name == *method) {
                     if m.span.start.line > 0 {
-                        def_sp = m.span;
+                        def_sp = decl_name_span(cx.hir, m.span, &m.name, false);
+                        op_doc = doc_for_span(cx.hir, m.span);
                     }
                     ret_ty = Some(m.ret.clone());
                 }
             }
-            out.occurrences.push(IdeOccurrence {
-                span: expr.span,
-                def_span: def_sp,
-                hover_markdown: format!("```hibana\ncapability {tname}::{method}\n```"),
-                is_def: false,
-            });
+            let first_arg_end = args.first().map(|a| a.span.end.offset);
+            if let Some(call_sp) = effect_call_span(cx.hir, expr.span, method, first_arg_end) {
+                let mut md = format!("```hibana\ncapability {tname}::{method}\n```");
+                append_doc_md(&mut md, op_doc.as_deref());
+                out.occurrences.push(IdeOccurrence {
+                    span: call_sp,
+                    def_span: def_sp,
+                    hover_markdown: md,
+                    is_def: false,
+                });
+            }
             ret_ty
         }
         HirExprKind::CallBuiltin { builtin, args } => {

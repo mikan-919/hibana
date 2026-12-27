@@ -9,3 +9,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 zed_extension_api = "0.7.0"
+
+[profile.dev]
+incremental = false
+
+[profile.release]
+incremental = false
+

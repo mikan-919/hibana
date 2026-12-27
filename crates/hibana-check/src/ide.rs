@@ -1,16 +1,20 @@
 //! IDE / LSP 向け非致命的診断・全 `verify` 反例収集・ホバー・定義ジャンプ・補完インデックス。
 
 use crate::decl::GlobalCtx;
+use crate::ide_decl::{index_functions_and_verifies, populate_module_completions};
 use crate::ide_fmt::{
     TypePrintNames, format_alias_hover, format_enum_hover, format_fn_signature,
-    format_struct_hover, format_trait_hover, format_verify_hover, module_origin_note,
-    try_compute_rep_display,
+    format_struct_hover, format_trait_hover, module_origin_note, try_compute_rep_display,
 };
-use crate::ide_walk::{LocalInfo, index_hir_type, walk_block};
+use crate::ide_span::{
+    append_doc_md, decl_name_span, doc_for_span, field_decl_span_and_doc, index_impls,
+    index_macros_and_traces,
+};
+use crate::ide_walk::index_hir_type;
 use crate::mono::{CheckOptions, process_mono_job};
 use crate::traits::check_overlapping_impls;
 use crate::verify::verify_hir_collect_all_errors;
-use hibana_hir::{AssocOwner, ENTRY_MODULE, HirFnId, HirLocalId, HirProgram, ModuleId};
+use hibana_hir::{ENTRY_MODULE, HirFnId, HirProgram, ModuleId};
 use hibana_span::{Error, Pos, SourceId, Span};
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +34,8 @@ pub enum IdeSymbolKind {
     Module,
     Variable,
     Parameter,
+    Macro,
+    Syntax,
 }
 
 #[derive(Debug, Clone)]
@@ -81,9 +87,9 @@ pub struct IdeAnalysis {
 }
 
 impl IdeAnalysis {
-    /// 指定バイトオフセットを包含する最小スパンの出現項目を返す。
+    /// 指定バイトオフセットを包含する最小スパンの出現項目を返す（右端境界接触より内部一致を優先）。
     pub fn occurrence_at(&self, source: SourceId, byte_offset: u32) -> Option<&IdeOccurrence> {
-        let mut best: Option<(&IdeOccurrence, u32)> = None;
+        let mut best: Option<(&IdeOccurrence, (bool, u32))> = None;
         for occ in &self.occurrences {
             if occ.span.source != source || occ.span.start.line == 0 {
                 continue;
@@ -92,9 +98,10 @@ impl IdeAnalysis {
             let end = occ.span.end.offset.max(start);
             if byte_offset >= start && byte_offset <= end {
                 let width = end - start;
+                let rank = (width > 0 && byte_offset == end, width);
                 match best {
-                    None => best = Some((occ, width)),
-                    Some((_, bw)) if width <= bw => best = Some((occ, width)),
+                    None => best = Some((occ, rank)),
+                    Some((_, brank)) if rank <= brank => best = Some((occ, rank)),
                     _ => {}
                 }
             }
@@ -392,8 +399,10 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
         let inferred = cx.non_generic_effects.get(&f.id);
         let sig = format_fn_signature(cx, f, inferred);
         let mut md = format!("```hibana\n{sig}\n```");
+        let doc = doc_for_span(hir, f.span);
+        append_doc_md(&mut md, doc.as_deref());
         if let Some(note) = module_origin_note(hir, f.module) {
-            md.push_str(&format!("\n{note}"));
+            md.push_str(&format!("\n\n{note}"));
         }
         fn_hover_cache.insert(f.id, (sig, md));
     }
@@ -404,28 +413,54 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
         let tp = TypePrintNames::with_generics(hir, &s.type_params, &[]);
         let hover_code = format_struct_hover(hir, s);
         let mut md = format!("```hibana\n{hover_code}\n```");
+        let s_doc = doc_for_span(hir, s.span);
+        append_doc_md(&mut md, s_doc.as_deref());
         if let Some(note) = module_origin_note(hir, s.module) {
-            md.push_str(&format!("\n{note}"));
+            md.push_str(&format!("\n\n{note}"));
         }
-        if !builtin_mods.contains(&s.module) && s.span.start.line > 0 {
+        let is_user = !builtin_mods.contains(&s.module) && s.span.start.line > 0;
+        if is_user {
+            let name_sp = decl_name_span(hir, s.span, &s.name, false);
             out.occurrences.push(IdeOccurrence {
-                span: s.span,
-                def_span: s.span,
-                hover_markdown: md,
+                span: name_sp,
+                def_span: name_sp,
+                hover_markdown: md.clone(),
                 is_def: true,
             });
-            let children: Vec<IdeDocSymbol> = s
-                .fields
-                .iter()
-                .map(|(fname, fty)| IdeDocSymbol {
+            let mut prev_off = s.span.start.offset;
+            let mut children = Vec::with_capacity(s.fields.len());
+            for (fname, fty) in &s.fields {
+                index_hir_type(cx, &tp, fty, out);
+                let fty_s = tp.fmt_type(fty);
+                let (f_sp, f_doc) = if s.is_tuple {
+                    (fty.span, None)
+                } else {
+                    let pair = field_decl_span_and_doc(hir, s.span, prev_off, fname, fty.span);
+                    prev_off = fty.span.end.offset;
+                    pair
+                };
+                if !s.is_tuple && f_sp != fty.span {
+                    let mut f_md = format!("```hibana\n{}.{fname}: {fty_s}\n```", s.name);
+                    if let Some(rep) = try_compute_rep_display(cx, fty) {
+                        f_md.push_str(&format!("\n物理表現: `{rep}`"));
+                    }
+                    append_doc_md(&mut f_md, f_doc.as_deref());
+                    out.occurrences.push(IdeOccurrence {
+                        span: f_sp,
+                        def_span: f_sp,
+                        hover_markdown: f_md,
+                        is_def: true,
+                    });
+                }
+                children.push(IdeDocSymbol {
                     source: s.span.source,
                     name: fname.clone(),
-                    detail: tp.fmt_type(fty),
+                    detail: fty_s,
                     kind: IdeSymbolKind::Field,
-                    span: fty.span,
+                    span: f_sp,
                     children: Vec::new(),
-                })
-                .collect();
+                });
+            }
             out.doc_symbols.push(IdeDocSymbol {
                 source: s.span.source,
                 name: s.name.clone(),
@@ -451,26 +486,49 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
     for e in &hir.enums {
         let tp = TypePrintNames::with_generics(hir, &e.type_params, &[]);
         let hover_code = format_enum_hover(hir, e);
-        let md = format!("```hibana\n{hover_code}\n```");
+        let mut md = format!("```hibana\n{hover_code}\n```");
+        let e_doc = doc_for_span(hir, e.span);
+        append_doc_md(&mut md, e_doc.as_deref());
         if !builtin_mods.contains(&e.module) && e.span.start.line > 0 {
+            let name_sp = decl_name_span(hir, e.span, &e.name, false);
             out.occurrences.push(IdeOccurrence {
-                span: e.span,
-                def_span: e.span,
+                span: name_sp,
+                def_span: name_sp,
                 hover_markdown: md,
                 is_def: true,
             });
-            let children: Vec<IdeDocSymbol> = e
-                .variants
-                .iter()
-                .map(|v| IdeDocSymbol {
+            let mut children = Vec::with_capacity(e.variants.len());
+            for v in &e.variants {
+                for (_, vt) in &v.fields {
+                    index_hir_type(cx, &tp, vt, out);
+                }
+                let v_name_sp = decl_name_span(hir, v.span, &v.name, false);
+                let v_sig = if v.fields.is_empty() {
+                    format!("{}::{}", e.name, v.name)
+                } else {
+                    let fs: Vec<String> = v.fields.iter().map(|(_, t)| tp.fmt_type(t)).collect();
+                    format!("{}::{}({})", e.name, v.name, fs.join(", "))
+                };
+                let mut v_md = format!("```hibana\n{v_sig}\n```");
+                let v_doc = doc_for_span(hir, v.span);
+                append_doc_md(&mut v_md, v_doc.as_deref());
+                if v_name_sp.start.line > 0 {
+                    out.occurrences.push(IdeOccurrence {
+                        span: v_name_sp,
+                        def_span: v_name_sp,
+                        hover_markdown: v_md,
+                        is_def: true,
+                    });
+                }
+                children.push(IdeDocSymbol {
                     source: e.span.source,
                     name: v.name.clone(),
                     detail: String::new(),
                     kind: IdeSymbolKind::Variant,
                     span: v.span,
                     children: Vec::new(),
-                })
-                .collect();
+                });
+            }
             out.doc_symbols.push(IdeDocSymbol {
                 source: e.span.source,
                 name: e.name.clone(),
@@ -487,6 +545,7 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                 let fs: Vec<String> = v.fields.iter().map(|(_, t)| tp.fmt_type(t)).collect();
                 format!("{}::{}({})", e.name, v.name, fs.join(", "))
             };
+            let v_doc = doc_for_span(hir, v.span);
             out.qualified_completions
                 .entry(e.name.clone())
                 .or_default()
@@ -494,21 +553,26 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                     label: v.name.clone(),
                     kind: IdeSymbolKind::Variant,
                     detail,
-                    documentation: None,
+                    documentation: v_doc,
                 });
         }
     }
 
     for a in &hir.type_aliases {
+        let tp = TypePrintNames::with_generics(hir, &a.type_params, &[]);
         let code = format_alias_hover(hir, a);
         let mut md = format!("```hibana\n{code}\n```");
         if let Some(rep_s) = try_compute_rep_display(cx, &a.ty) {
             md.push_str(&format!("\n物理表現: `{rep_s}`"));
         }
+        let a_doc = doc_for_span(hir, a.span);
+        append_doc_md(&mut md, a_doc.as_deref());
         if !builtin_mods.contains(&a.module) && a.span.start.line > 0 {
+            index_hir_type(cx, &tp, &a.ty, out);
+            let name_sp = decl_name_span(hir, a.span, &a.name, false);
             out.occurrences.push(IdeOccurrence {
-                span: a.span,
-                def_span: a.span,
+                span: name_sp,
+                def_span: name_sp,
                 hover_markdown: md,
                 is_def: true,
             });
@@ -525,16 +589,21 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
 
     for t in &hir.traits {
         let code = format_trait_hover(hir, t);
-        let md = format!("```hibana\n{code}\n```");
+        let mut md = format!("```hibana\n{code}\n```");
+        let t_doc = doc_for_span(hir, t.span);
+        append_doc_md(&mut md, t_doc.as_deref());
         let kind = if t.is_capability {
             IdeSymbolKind::Capability
         } else {
             IdeSymbolKind::Trait
         };
-        if !builtin_mods.contains(&t.module) && t.span.start.line > 0 {
+        let is_user_trait = !builtin_mods.contains(&t.module) && t.span.start.line > 0;
+        let tp = TypePrintNames::with_generics(hir, &t.type_params, &[]);
+        if is_user_trait {
+            let name_sp = decl_name_span(hir, t.span, &t.name, false);
             out.occurrences.push(IdeOccurrence {
-                span: t.span,
-                def_span: t.span,
+                span: name_sp,
+                def_span: name_sp,
                 hover_markdown: md,
                 is_def: true,
             });
@@ -551,7 +620,6 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                 children: Vec::new(),
             });
         }
-        let tp = TypePrintNames::with_generics(hir, &t.type_params, &[]);
         for m in &t.methods {
             let ps: Vec<String> = m
                 .params
@@ -564,6 +632,27 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                 ps.join(", "),
                 tp.fmt_type(&m.ret)
             );
+            let m_doc = doc_for_span(hir, m.span);
+            if is_user_trait && m.span.start.line > 0 {
+                for (_, _, pt) in &m.params {
+                    index_hir_type(cx, &tp, pt, out);
+                }
+                index_hir_type(cx, &tp, &m.ret, out);
+                let m_sp = decl_name_span(hir, m.span, &m.name, false);
+                let kw = if t.is_capability {
+                    "capability"
+                } else {
+                    "trait"
+                };
+                let mut m_md = format!("```hibana\n{kw} {}\n{sig}\n```", t.name);
+                append_doc_md(&mut m_md, m_doc.as_deref());
+                out.occurrences.push(IdeOccurrence {
+                    span: m_sp,
+                    def_span: m_sp,
+                    hover_markdown: m_md,
+                    is_def: true,
+                });
+            }
             if t.is_capability {
                 out.qualified_completions
                     .entry(t.name.clone())
@@ -572,286 +661,21 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                         label: m.name.clone(),
                         kind: IdeSymbolKind::Method,
                         detail: format!("{}::{} — {sig}", t.name, m.name),
-                        documentation: None,
+                        documentation: m_doc,
                     });
             } else if m.self_local.is_some() && dot_seen.insert(format!("method:{}", m.name)) {
                 out.dot_completions.push(IdeCompletionItem {
                     label: m.name.clone(),
                     kind: IdeSymbolKind::Method,
                     detail: sig,
-                    documentation: None,
+                    documentation: m_doc,
                 });
             }
         }
     }
 
+    index_macros_and_traces(cx, &builtin_mods, out);
     populate_module_completions(cx, &builtin_mods, &fn_hover_cache, &mut dot_seen, out);
+    index_impls(cx, &builtin_mods, &fn_hover_cache, out);
     index_functions_and_verifies(cx, &builtin_mods, &verified_set, &fn_hover_cache, out);
-}
-
-fn populate_module_completions(
-    cx: &GlobalCtx<'_>,
-    builtin_mods: &HashSet<ModuleId>,
-    fn_hover_cache: &HashMap<HirFnId, (String, String)>,
-    dot_seen: &mut HashSet<String>,
-    out: &mut IdeAnalysis,
-) {
-    let hir = cx.hir;
-    for &(mod_id, ref fname, ref fids) in &hir.visible_fns {
-        if builtin_mods.contains(&mod_id) {
-            continue;
-        }
-        if let Some(&fid) = fids.first()
-            && let Some((sig, md)) = fn_hover_cache.get(&fid)
-        {
-            let hfn = cx.fns_hir[&fid];
-            if hfn.owner.is_none() && !fname.starts_with("__") {
-                out.module_completions
-                    .entry(mod_id)
-                    .or_default()
-                    .push(IdeCompletionItem {
-                        label: fname.clone(),
-                        kind: IdeSymbolKind::Function,
-                        detail: sig.clone(),
-                        documentation: Some(md.clone()),
-                    });
-            }
-            if !hfn.params.is_empty()
-                && hfn.owner.is_none()
-                && !fname.starts_with("__")
-                && dot_seen.insert(format!("ufcs:{fname}"))
-            {
-                out.dot_completions.push(IdeCompletionItem {
-                    label: fname.clone(),
-                    kind: IdeSymbolKind::Method,
-                    detail: sig.clone(),
-                    documentation: None,
-                });
-            }
-        }
-    }
-    for minfo in &hir.modules {
-        if minfo.is_builtin_lib {
-            continue;
-        }
-        let list = out.module_completions.entry(minfo.id).or_default();
-        for s in &hir.structs {
-            if (s.module == minfo.id || s.is_pub) && !s.name.starts_with("__") {
-                list.push(IdeCompletionItem {
-                    label: s.name.clone(),
-                    kind: IdeSymbolKind::Struct,
-                    detail: format!("struct {}", s.name),
-                    documentation: None,
-                });
-            }
-        }
-        for e in &hir.enums {
-            if e.module == minfo.id || e.is_pub {
-                list.push(IdeCompletionItem {
-                    label: e.name.clone(),
-                    kind: IdeSymbolKind::Enum,
-                    detail: format!("enum {}", e.name),
-                    documentation: None,
-                });
-            }
-        }
-        for a in &hir.type_aliases {
-            if a.module == minfo.id || a.is_pub {
-                list.push(IdeCompletionItem {
-                    label: a.name.clone(),
-                    kind: IdeSymbolKind::TypeAlias,
-                    detail: format_alias_hover(hir, a),
-                    documentation: None,
-                });
-            }
-        }
-        for t in &hir.traits {
-            if t.module == minfo.id || t.is_pub {
-                list.push(IdeCompletionItem {
-                    label: t.name.clone(),
-                    kind: if t.is_capability {
-                        IdeSymbolKind::Capability
-                    } else {
-                        IdeSymbolKind::Trait
-                    },
-                    detail: if t.is_capability {
-                        format!("capability {}", t.name)
-                    } else {
-                        format!("trait {}", t.name)
-                    },
-                    documentation: None,
-                });
-            }
-        }
-    }
-}
-
-fn index_functions_and_verifies(
-    cx: &mut GlobalCtx<'_>,
-    builtin_mods: &HashSet<ModuleId>,
-    verified_set: &HashSet<&str>,
-    fn_hover_cache: &HashMap<HirFnId, (String, String)>,
-    out: &mut IdeAnalysis,
-) {
-    let hir = cx.hir;
-    let test_fn_ids: HashMap<HirFnId, String> = hir
-        .tests
-        .iter()
-        .map(|(lbl, _, fid)| (*fid, lbl.clone()))
-        .collect();
-    for f in &hir.functions {
-        if let Some(owner) = &f.owner {
-            let owner_name = match owner {
-                AssocOwner::Int => Some("int".to_string()),
-                AssocOwner::Float => Some("float".to_string()),
-                AssocOwner::Bool => Some("bool".to_string()),
-                AssocOwner::Str => Some("String".to_string()),
-                AssocOwner::Vec => Some("Vec".to_string()),
-                AssocOwner::Ref => Some("Ref".to_string()),
-                AssocOwner::Struct(sid) => cx.struct_names.get(sid).cloned(),
-                AssocOwner::Enum(eid) => cx.enum_names.get(eid).cloned(),
-            };
-            if let Some(oname) = owner_name
-                && let Some((sig, _)) = fn_hover_cache.get(&f.id)
-            {
-                out.qualified_completions
-                    .entry(oname)
-                    .or_default()
-                    .push(IdeCompletionItem {
-                        label: f.name.clone(),
-                        kind: IdeSymbolKind::Method,
-                        detail: sig.clone(),
-                        documentation: None,
-                    });
-            }
-        }
-
-        if builtin_mods.contains(&f.module) {
-            continue;
-        }
-        let (sig, md) = fn_hover_cache.get(&f.id).cloned().unwrap_or_default();
-        if f.span.start.line > 0 {
-            out.occurrences.push(IdeOccurrence {
-                span: f.span,
-                def_span: f.span,
-                hover_markdown: md,
-                is_def: true,
-            });
-            let (sym_name, sym_kind) = if let Some(lbl) = test_fn_ids.get(&f.id) {
-                (format!("test \"{lbl}\""), IdeSymbolKind::Test)
-            } else {
-                (
-                    f.name.clone(),
-                    if f.owner.is_some() {
-                        IdeSymbolKind::Method
-                    } else {
-                        IdeSymbolKind::Function
-                    },
-                )
-            };
-            out.doc_symbols.push(IdeDocSymbol {
-                source: f.span.source,
-                name: sym_name,
-                detail: sig,
-                kind: sym_kind,
-                span: f.span,
-                children: Vec::new(),
-            });
-        }
-
-        let is_sql_mod = hir
-            .modules
-            .iter()
-            .find(|m| m.id == f.module)
-            .is_some_and(|m| m.is_sql_module);
-        if is_sql_mod {
-            continue;
-        }
-
-        let mut tp = TypePrintNames::with_generics(hir, &f.type_params, &f.effect_params);
-        let mut locals: HashMap<HirLocalId, LocalInfo> = HashMap::new();
-        for p in &f.params {
-            tp.locals.insert(p.id, p.name.clone());
-            index_hir_type(cx, &tp, &p.ty, out);
-            let ty_s = tp.fmt_type(&p.ty);
-            let rep_s = try_compute_rep_display(cx, &p.ty);
-            locals.insert(
-                p.id,
-                LocalInfo {
-                    def_span: p.span,
-                    name: p.name.clone(),
-                    mutable: false,
-                    hir_ty: Some(p.ty.clone()),
-                    ty_display: ty_s.clone(),
-                    rep_display: rep_s.clone(),
-                },
-            );
-            out.scope_locals.push(IdeScopeLocal {
-                scope_span: f.body.span,
-                def_span: p.span,
-                name: p.name.clone(),
-                mutable: false,
-                ty_display: ty_s,
-                rep_display: rep_s,
-            });
-        }
-        index_hir_type(cx, &tp, &f.ret, out);
-        walk_block(cx, &mut tp, &mut locals, fn_hover_cache, &f.body, out);
-    }
-
-    for v in &hir.verifies {
-        if builtin_mods.contains(&v.module) {
-            continue;
-        }
-        let proved = verified_set.contains(v.name.as_str());
-        let md = format_verify_hover(hir, v, proved);
-        if v.span.start.line > 0 {
-            out.occurrences.push(IdeOccurrence {
-                span: v.span,
-                def_span: v.span,
-                hover_markdown: md,
-                is_def: true,
-            });
-            out.doc_symbols.push(IdeDocSymbol {
-                source: v.span.source,
-                name: format!("verify {}", v.name),
-                detail: if proved {
-                    "verified".into()
-                } else {
-                    "unverified".into()
-                },
-                kind: IdeSymbolKind::Verify,
-                span: v.span,
-                children: Vec::new(),
-            });
-        }
-        let mut tp = TypePrintNames::from_hir(hir);
-        let mut locals: HashMap<HirLocalId, LocalInfo> = HashMap::new();
-        for p in &v.params {
-            tp.locals.insert(p.id, p.name.clone());
-            index_hir_type(cx, &tp, &p.ty, out);
-            let ty_s = tp.fmt_type(&p.ty);
-            let rep_s = try_compute_rep_display(cx, &p.ty);
-            locals.insert(
-                p.id,
-                LocalInfo {
-                    def_span: p.span,
-                    name: p.name.clone(),
-                    mutable: false,
-                    hir_ty: Some(p.ty.clone()),
-                    ty_display: ty_s.clone(),
-                    rep_display: rep_s.clone(),
-                },
-            );
-            out.scope_locals.push(IdeScopeLocal {
-                scope_span: v.body.span,
-                def_span: p.span,
-                name: p.name.clone(),
-                mutable: false,
-                ty_display: ty_s,
-                rep_display: rep_s,
-            });
-        }
-        walk_block(cx, &mut tp, &mut locals, fn_hover_cache, &v.body, out);
-    }
 }
