@@ -72,6 +72,7 @@
 
 - `use foo::bar`、`use foo::bar -> { A, B }`、`use foo::bar -> *`。`pub` 宣言のみ他モジュールから参照可能。
 - `syntax Name = Pattern` および `macro Name(Pattern) [-> Expr | Stmt | Decl] { quote { ... } | .do() }` により、フロントエンドで衛生的に構文拡張を展開する。
+- 宣言直前の `///` ドキュメントコメントに加え、`macro` の各分岐内の `quote { /// ... }`（`${...}` コンパイル時文字列補間に対応）に展開分岐ごとの説明を記述でき、`hibana lsp` のホバーで実際に選択された分岐の説明を自動結合して表示する。
 - 組込構文カテゴリ: `Ident`, `Int`, `Float`, `String`, `Template`, `Atom`（二項演算子を後続から消費しない一次・後置式および式マクロ呼び出し）, `Expr`, `Block`, `Stmt`, `Type`, `Text`。`Atom` と `</` 閉じタグ先読みにより、`<tag attr='...' dyn={expr}><h1>{expr}</h1><input ... /></tag>` およびフラグメント `<>...</>` 等のネスト DSL を `[]` やカンマなしで定義・整形できる。
 
 ## 7. 標準ライブラリ・組込テスト・CLI
@@ -83,4 +84,4 @@
   - `pub capability Fs { fn exists(path: String) -> bool with {}; fn read_text(path: String) -> Result<String, String> with {}; fn read_bytes(path: String) -> Result<Vec<Byte>, String> with {}; fn write_text(path: String, text: String) -> Result<unit, String> with {}; fn write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String> with {} }`
 - **`std::build`**:
   - `Byte`, `pub capability Build { fn compile(path: String, target: String) -> Vec<Byte> with {}; fn compile_wasm(path: String, exports: Vec<String>) -> Pair<Vec<Byte>, String> with {}; fn write_executable(path: String, bytes: Vec<int>) with {} }`
-- **CLI**: `hibana <file.hb> [args...]`, `hibana check <files...>`, `hibana build <file.hb> [-t <js|wasm|native|linux-x64|windows-x64>] [--exports <fns>] [-o <out|->]`, `hibana test <files...>`, `hibana fmt <files...>`, `hibana instruction [topic...]`.
+- **CLI**: `hibana <file.hb> [args...]`, `hibana check <files...>`, `hibana verify <paths...> [--strict]`, `hibana build <file.hb> [-t <js|wasm|native|linux-x64|windows-x64>] [--exports <fns>] [-o <out|->]`, `hibana test <files...>`, `hibana fmt <files...>`, `hibana lsp`, `hibana instruction [topic...]`.

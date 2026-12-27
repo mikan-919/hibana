@@ -9,7 +9,7 @@ pub const TOPIC_LSP: &str = r#"# [lsp] ゼロ依存 Language Server (`hibana lsp
 - **未保存バッファ横断の即時証明 (`publishDiagnostics`)**:
   - `db/schema.sql` の `CHECK (price >= 0)` や `db/queries.sql` をディスク未保存のまま編集した瞬間、それを `use` している `.hb` とペアの `.spec.hb` の細分化型証明・具体反例生成が 128-bit Early Cutoff キャッシュ付きで即座に再実行されます。
 - **型・細分化条件・物理アンボクシング・`///` docstring 表示 (`hover`)**:
-  - 関数・変数・フィールド・`impl` メソッドにカーソルを当てると、推論された `with` ケイパビリティ、細分化述語（`int[price -> price >= 0]`）、確定した物理表現（`uint8` / `int53` / `int64` / `Uint8Array` 等）、および宣言直前の `///` ドキュメントコメントを表示します。
+  - 関数・変数・フィールド・`impl` メソッドにカーソルを当てると、推論された `with` ケイパビリティ、細分化述語（`int[price -> price >= 0]`）、確定した物理表現（`uint8` / `int53` / `int64` / `Uint8Array` 等）、`for` ループ束縛変数の有限候補値ドメイン（`for sample in ['7', '42']` での `'7', '42'` 等）、および宣言直前の `///` ドキュメントコメントを表示します。
   - **カスタム構文マクロの分岐ホバー (`macro` + `quote { /// ... }`)**: `macro` 宣言直前の `///`（マクロ全体の概要）に加え、条件分岐した各 `quote { ... }` の先頭に `/// ...`（`${...}` 補間対応）を書くと、呼び出し箇所（`@section(...)` 等）のホバーに実際に選択された分岐の説明を自動結合して表示し、`macro` 定義へのジャンプも提供します。
 - **`.sql` 直通の定義ジャンプ (`definition` / `references` / `documentSymbol`)**:
   - `.hb` / `.spec.hb` 内の SQL クエリ関数や行構造体から、元になった `.sql` ファイルの `-- name:` 行や `CREATE TABLE` 行へ直接ジャンプします。

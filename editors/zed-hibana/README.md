@@ -10,6 +10,7 @@
    rustup target add wasm32-wasip2
    ```
 3. Zed のコマンドパレット（`Ctrl+Shift+P` / `Cmd+Shift+P`）から **`zed: install dev extension`** を実行し、このディレクトリ（`editors/zed-hibana`）を選択します。
+   - **Windows 版 Zed + WSL2 リモート環境での注意**: Windows 側の `cargo` が `\\wsl.localhost\...` UNC パス上でファイルロックエラー（`os error 1`）を出す場合は、`editors/zed-hibana` フォルダを一度 Windows ローカル NTFS 側（例: `$env:USERPROFILE\.zed-dev\zed-hibana`）へコピーしてそちらを選択してください（`hibana lsp` 自体は WSL2 側の `~/.local/bin/hibana` が自動起動されます）。
 4. Zed の `settings.json` に以下を追加すると、`hibana lsp` のコンパイラ直結セマンティックハイライトと保存時 `hibana fmt`、および `.sql` ファイルでの静的スキーマ検査を有効化できます。
 
 ```json
