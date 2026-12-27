@@ -233,6 +233,13 @@ impl LowerCtx {
                         else {
                             unreachable!()
                         };
+                        if self
+                            .struct_visibility
+                            .get(&id)
+                            .is_some_and(|&(owner, _)| owner != m.id)
+                        {
+                            continue;
+                        }
                         let (tparams, eparams) = self.enter_generics(&d.generics)?;
                         if !eparams.is_empty() {
                             return self.err("構造体に Capability 引数は指定できません", d.span);
@@ -459,6 +466,18 @@ impl LowerCtx {
                         });
                     }
                     Item::Impl(d) => {
+                        if m.is_sql_module
+                            && let hibana_syntax::TypeExprKind::Named { name, .. } =
+                                &d.target_ty.kind
+                            && let Some(TypeDefRef::Struct(sid, ..)) =
+                                self.exports[&m.id].types.get(name.as_str())
+                            && self
+                                .struct_visibility
+                                .get(sid)
+                                .is_some_and(|&(owner, _)| owner != m.id)
+                        {
+                            continue;
+                        }
                         impls.push(self.lower_impl(d)?);
                     }
                     Item::Fn(d) => {

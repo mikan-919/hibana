@@ -342,7 +342,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         span,
                     ),
                     ty: Ty::Bool,
-                    sym: self.g.fresh_opaque(),
+                    sym: SymTerm::cmp(cmp_op, ca.sym, cb.sym),
                 }),
                 (Ty::Bool, Ty::Bool) if matches!(cmp_op, CmpOp::Eq | CmpOp::Ne) => {
                     let eq = cmp_op == CmpOp::Eq;

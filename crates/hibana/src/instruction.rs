@@ -3,6 +3,7 @@
 //! `hibana` 単一バイナリだけあれば、事前学習コーパスを持たないどの LLM / エージェントでも
 //! CLI 上から `hibana instruction [topic...]` を叩いて文法・証明規則・ビルド手順を学び自走できる。
 
+use crate::instruction_sql::TOPIC_SQL;
 use hibana_span::{Error, R};
 
 /// トピック定義 `(スラッグ, 一行要約, 本文 Markdown)`。
@@ -73,6 +74,7 @@ hibana build app.hb -t windows-x64         #    (-t: linux-x64 | windows-x64 | w
 - `hibana instruction effects` — `trait` と `capability` の分離、`with ... in` ハンドラ、`exit` 脱出、色なし非同期
 - `hibana instruction macros`  — `syntax` と `macro` による衛生構文拡張、`quote`、`.do()` 雛形マクロ
 - `hibana instruction stdlib`  — 組込関数・`std` / `std::math` / `std::env` / `std::fs` / `std::build` API 一覧と `test`
+- `hibana instruction sql`     — 生成物ゼロの `.sql` 直接 `use`、`CHECK` 細分化型変換、`std::sql::SqlDb` (D1 / SQLite / モック)
 - `hibana instruction targets` — Linux ELF64 / Windows `.exe` / WASM (`--exports`) / JS `extern` FFI とビルドスクリプト
 - `hibana instruction all`     — 全トピックを一括表示
 - `hibana instruction --skill-md` — エージェント用 `SKILL.md`（YAML frontmatter 付き）形式で出力
@@ -653,6 +655,11 @@ pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
         body: TOPIC_STDLIB,
     },
     InstructionTopic {
+        slug: "sql",
+        summary: "生成物ゼロの .sql 直接 use、CHECK 細分化型変換、std::sql::SqlDb (D1 / SQLite / モック)",
+        body: TOPIC_SQL,
+    },
+    InstructionTopic {
         slug: "targets",
         summary: "Linux ELF64 / Windows .exe / WASM (--exports) / JS extern FFI とビルドスクリプト",
         body: TOPIC_TARGETS,
@@ -697,6 +704,7 @@ pub fn render_instructions(args: &[String]) -> R<String> {
                     "effect" | "with" | "async" | "trait" | "traits" | "capability" => "effects",
                     "macro" => "macros",
                     "std" | "lib" | "test" | "testing" => "stdlib",
+                    "sql" | "db" | "sqlite" | "d1" => "sql",
                     "target" | "build" | "wasm" | "native" | "js" | "ffi" | "extern" => "targets",
                     other => other,
                 };
@@ -782,6 +790,12 @@ mod tests {
             render_instructions(&["spec".into(), "proof".into(), "contracts".into()]).unwrap();
         assert!(verify_doc.contains("[verify]"));
         assert!(verify_doc.contains(".spec.hb"));
+
+        for alias in ["sql", "db", "sqlite", "d1"] {
+            let sql_doc = render_instructions(&[alias.into()]).unwrap();
+            assert!(sql_doc.contains("[sql]"), "alias {alias} missing [sql]");
+            assert!(sql_doc.contains("SqlDb"), "alias {alias} missing SqlDb");
+        }
 
         let skill = render_instructions(&["--skill-md".into()]).unwrap();
         assert!(skill.starts_with("---\nname: hibana\n"));

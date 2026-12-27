@@ -199,3 +199,63 @@ fn main() {
 "#;
     let _ = check_ok(src);
 }
+
+#[test]
+fn std_sql_capability_and_string_literal_refinements_typecheck() {
+    let ok_src = r#"
+use std -> *
+use std::sql -> *
+
+pub type OrderStatus = String[s -> s == 'pending' || s == 'paid']
+
+pub fn accept_status(s: OrderStatus) -> String with {} {
+    s
+}
+
+pub fn load_demo() -> Result<int, String> with SqlDb {
+    let rows = SqlDb::query('SELECT id, status FROM orders WHERE id = ?', [sql_int(1)])?
+    if rows.len() == 0 {
+        return Ok(0)
+    }
+    let r = rows[0]
+    let id = r.require_int('id')?
+    let raw_status = r.require_str('status')?
+    let checked = refine<OrderStatus>(raw_status)?
+    let _ = accept_status(checked)
+    let _ = accept_status('paid')
+    let _ = SqlDb::batch([sql_stmt('DELETE FROM orders WHERE id = ?', [sql_opt_int(Some(id))])])?
+    Ok(id)
+}
+
+fn main() {
+    let res = with SqlDb {
+        query(_sql, _params) -> Ok([SqlRow::from_pairs([
+            Pair::new('id', sql_int(7)),
+            Pair::new('status', sql_text('pending')),
+            Pair::new('payload', sql_blob([1, 255])),
+        ])]),
+        execute(_sql, _params) -> Ok(SqlExecMeta { changes: 1, last_row_id: 7 }),
+        batch(_stmts) -> Ok([SqlExecMeta { changes: 1, last_row_id: 0 }]),
+    } in {
+        load_demo()
+    }
+    put(res)
+}
+"#;
+    let _ = check_ok(ok_src);
+
+    let bad_src = r#"
+pub type OrderStatus = String[s -> s == 'pending' || s == 'paid']
+
+fn take_status(s: OrderStatus) -> String { s }
+
+fn main() {
+    let _ = take_status('cancelled')
+}
+"#;
+    let err_msg = check_err(bad_src);
+    assert!(
+        err_msg.contains("細分化") || err_msg.contains("条件"),
+        "{err_msg}"
+    );
+}

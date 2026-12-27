@@ -3,7 +3,7 @@
 use super::fm::{IntLe, add_lin, gcd_u128, mul_lin, solve_ineqs_and_diseqs, subst_var_in_lin};
 use super::interval::Interval;
 use super::real::is_real_branch_unsat;
-use super::term::{SymTerm, SymVar, is_bool_term, is_real_term};
+use super::term::{SymTerm, SymVar, is_bool_term, is_real_term, is_str_term};
 use hibana_core::CmpOp;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -15,6 +15,7 @@ enum Lit {
     BoolAtom(SymTerm, bool),
     BoolEq(SymTerm, SymTerm, bool),
     RealCmp(CmpOp, SymTerm, SymTerm),
+    StrCmp(CmpOp, SymTerm, SymTerm),
     IntCmp(CmpOp, SymTerm, SymTerm),
 }
 
@@ -37,7 +38,7 @@ pub(crate) fn term_mentions_fact_atoms(facts: &[SymTerm], term: &SymTerm) -> boo
 
 fn collect_leaf_atoms(t: &SymTerm, out: &mut HashSet<SymTerm>) {
     match t {
-        SymTerm::Int(_) | SymTerm::FloatBits(_) | SymTerm::Bool(_) => {}
+        SymTerm::Int(_) | SymTerm::FloatBits(_) | SymTerm::Bool(_) | SymTerm::Str(_) => {}
         SymTerm::Neg(x) | SymTerm::Not(x) => collect_leaf_atoms(x, out),
         SymTerm::Add(a, b)
         | SymTerm::Sub(a, b)
@@ -333,6 +334,8 @@ fn expand_formula_into_branches(f: &SymTerm, branches: Vec<Vec<Lit>>) -> Option<
                 }
             } else if is_real_term(a) || is_real_term(b) {
                 Lit::RealCmp(*op, (**a).clone(), (**b).clone())
+            } else if is_str_term(a) || is_str_term(b) {
+                Lit::StrCmp(*op, (**a).clone(), (**b).clone())
             } else {
                 Lit::IntCmp(*op, (**a).clone(), (**b).clone())
             };
@@ -369,6 +372,7 @@ fn expand_formula_into_branches(f: &SymTerm, branches: Vec<Vec<Lit>>) -> Option<
 fn is_branch_unsat(lits: &[Lit]) -> bool {
     let mut bool_vals: HashMap<&SymTerm, bool> = HashMap::new();
     let mut real_cmps: Vec<(CmpOp, &SymTerm, &SymTerm)> = Vec::new();
+    let mut str_cmps: Vec<(CmpOp, &SymTerm, &SymTerm)> = Vec::new();
     let mut int_cmps: Vec<(CmpOp, SymTerm, SymTerm)> = Vec::new();
 
     for lit in lits {
@@ -384,10 +388,14 @@ fn is_branch_unsat(lits: &[Lit]) -> bool {
             }
             Lit::BoolEq(..) => {}
             Lit::RealCmp(op, a, b) => real_cmps.push((*op, a, b)),
+            Lit::StrCmp(op, a, b) => str_cmps.push((*op, a, b)),
             Lit::IntCmp(op, a, b) => int_cmps.push((*op, a.clone(), b.clone())),
         }
     }
 
+    if !str_cmps.is_empty() && is_str_branch_unsat(&str_cmps) {
+        return true;
+    }
     if !real_cmps.is_empty() && is_real_branch_unsat(&real_cmps) {
         return true;
     }
@@ -395,6 +403,67 @@ fn is_branch_unsat(lits: &[Lit]) -> bool {
         return false;
     }
     is_int_branch_unsat(&int_cmps)
+}
+
+fn is_str_branch_unsat(cmps: &[(CmpOp, &SymTerm, &SymTerm)]) -> bool {
+    let mut bound: HashMap<&SymTerm, &str> = HashMap::new();
+    for _ in 0..=cmps.len() {
+        let mut changed = false;
+        for &(op, a, b) in cmps {
+            if op == CmpOp::Eq {
+                let sa = match a {
+                    SymTerm::Str(s) => Some(s.as_ref()),
+                    _ => bound.get(a).copied(),
+                };
+                let sb = match b {
+                    SymTerm::Str(s) => Some(s.as_ref()),
+                    _ => bound.get(b).copied(),
+                };
+                match (sa, sb) {
+                    (Some(x), Some(y)) if x != y => return true,
+                    (Some(x), None) => {
+                        bound.insert(b, x);
+                        changed = true;
+                    }
+                    (None, Some(y)) => {
+                        bound.insert(a, y);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for &(op, a, b) in cmps {
+        if a == b && matches!(op, CmpOp::Ne | CmpOp::Lt | CmpOp::Gt) {
+            return true;
+        }
+        let sa = match a {
+            SymTerm::Str(s) => Some(s.as_ref()),
+            _ => bound.get(a).copied(),
+        };
+        let sb = match b {
+            SymTerm::Str(s) => Some(s.as_ref()),
+            _ => bound.get(b).copied(),
+        };
+        if let (Some(x), Some(y)) = (sa, sb) {
+            let ok = match op {
+                CmpOp::Eq => x == y,
+                CmpOp::Ne => x != y,
+                CmpOp::Lt => x < y,
+                CmpOp::Le => x <= y,
+                CmpOp::Gt => x > y,
+                CmpOp::Ge => x >= y,
+            };
+            if !ok {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 struct IntArena {

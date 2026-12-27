@@ -254,7 +254,11 @@ fn collect_term_vars(t: &SymTerm, out: &mut BTreeSet<SymVar>) {
                 collect_term_vars(x, out);
             }
         }
-        SymTerm::Int(_) | SymTerm::FloatBits(_) | SymTerm::Bool(_) | SymTerm::Opaque(_) => {}
+        SymTerm::Int(_)
+        | SymTerm::FloatBits(_)
+        | SymTerm::Bool(_)
+        | SymTerm::Str(_)
+        | SymTerm::Opaque(_) => {}
     }
 }
 
@@ -511,6 +515,10 @@ fn eval_concrete(t: &SymTerm, model: &HashMap<SymVar, SymTerm>) -> Option<EvalVa
                 None
             }
         }
-        SymTerm::Len(_) | SymTerm::Field(_, _) | SymTerm::App(_, _) | SymTerm::Opaque(_) => None,
+        SymTerm::Str(_)
+        | SymTerm::Len(_)
+        | SymTerm::Field(_, _)
+        | SymTerm::App(_, _)
+        | SymTerm::Opaque(_) => None,
     }
 }

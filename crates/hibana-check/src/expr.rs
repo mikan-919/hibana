@@ -54,7 +54,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }),
             HirExprKind::Str(s) => {
                 let char_len = s.chars().count() as i128;
-                let sym = self.g.fresh_opaque();
+                let sym = SymTerm::Str(s.as_str().into());
                 self.facts.push(SymTerm::cmp(
                     CmpOp::Eq,
                     SymTerm::Len(Rc::new(sym.clone())),

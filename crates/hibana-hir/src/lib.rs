@@ -6,11 +6,14 @@ pub use hibana_syntax::{BinaryOp, UnaryOp};
 use std::path::Path;
 
 mod loader;
+mod loader_expand;
 mod lower;
+mod sql;
 mod stdlib;
 mod stdlib_collections;
 mod stdlib_crypto;
 mod stdlib_http;
+mod stdlib_sql;
 mod stdlib_url;
 
 /// 単一の Surface AST を名前解決・脱糖して HIR へ変換する（インメモリ単一ファイル用、`use std` は自動利用可能）。

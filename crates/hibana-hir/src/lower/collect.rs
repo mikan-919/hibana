@@ -4,7 +4,7 @@ use super::{CtorRef, LowerCtx, ModuleExports, ModuleImportScope, TypeDefRef, pus
 use crate::loader::LoadedModule;
 use crate::{HirEnumId, HirFnId, HirStructId, ModuleId, TraitId, TypeAliasId};
 use hibana_span::R;
-use hibana_syntax::{Item, UseSelection};
+use hibana_syntax::{Expr, ExprKind, Item, StructDecl, TypeExpr, TypeExprKind, UseSelection};
 use std::collections::{HashMap, HashSet};
 
 impl LowerCtx {
@@ -14,6 +14,7 @@ impl LowerCtx {
         let mut next_enum = 0u32;
         let mut next_trait = 4u32; // 0: Console, 1: Async, 2: Fail<E>, 3: Stderr
         let mut next_fn = 0u32;
+        let mut sql_shared_structs: HashMap<(String, String), HirStructId> = HashMap::new();
 
         for m in modules {
             let mut exp = ModuleExports::default();
@@ -34,6 +35,29 @@ impl LowerCtx {
                     Item::Struct(d) => {
                         if exp.types.contains_key(&d.name) {
                             return self.err(format!("構造体 {} が重複しています", d.name), d.span);
+                        }
+                        if m.is_sql_module && d.is_pub && d.generics.is_empty() && !d.is_tuple {
+                            let fp = sql_struct_fingerprint(d);
+                            if let Some(&shared_id) =
+                                sql_shared_structs.get(&(d.name.clone(), fp.clone()))
+                            {
+                                exp.types.insert(
+                                    d.name.clone(),
+                                    TypeDefRef::Struct(shared_id, true, 0, false),
+                                );
+                                continue;
+                            }
+                            let id = HirStructId(next_struct);
+                            next_struct += 1;
+                            sql_shared_structs.insert((d.name.clone(), fp), id);
+                            self.struct_visibility.insert(id, (m.id, d.is_pub));
+                            let fnames: Vec<String> =
+                                d.fields.iter().map(|(n, _)| n.clone()).collect();
+                            self.struct_fields_meta
+                                .insert(id, (d.name.clone(), false, fnames));
+                            exp.types
+                                .insert(d.name.clone(), TypeDefRef::Struct(id, d.is_pub, 0, false));
+                            continue;
                         }
                         let id = HirStructId(next_struct);
                         next_struct += 1;
@@ -534,5 +558,119 @@ impl LowerCtx {
             self.imports.insert(m.id, scope);
         }
         Ok(())
+    }
+}
+
+fn sql_struct_fingerprint(d: &StructDecl) -> String {
+    let mut out = String::new();
+    for (fname, fty) in &d.fields {
+        out.push_str(fname);
+        out.push(':');
+        append_type_fp(fty, &mut out);
+        out.push(';');
+    }
+    out
+}
+
+fn append_type_fp(ty: &TypeExpr, out: &mut String) {
+    match &ty.kind {
+        TypeExprKind::Named {
+            module, name, args, ..
+        } => {
+            if let Some(m) = module {
+                out.push_str(m);
+                out.push_str("::");
+            }
+            out.push_str(name);
+            if !args.is_empty() {
+                out.push('<');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    append_type_fp(a, out);
+                }
+                out.push('>');
+            }
+        }
+        TypeExprKind::Fn {
+            params,
+            ret,
+            effects,
+        } => {
+            out.push_str("fn(");
+            for (i, p) in params.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                append_type_fp(p, out);
+            }
+            out.push_str(")->");
+            append_type_fp(ret, out);
+            out.push_str(&format!("#{}", effects.len()));
+        }
+        TypeExprKind::Refine {
+            base, binder, pred, ..
+        } => {
+            append_type_fp(base, out);
+            out.push('[');
+            out.push_str(binder);
+            out.push_str("->");
+            append_expr_fp(pred, out);
+            out.push(']');
+        }
+    }
+}
+
+fn append_expr_fp(e: &Expr, out: &mut String) {
+    match &e.kind {
+        ExprKind::Unit => out.push_str("()"),
+        ExprKind::Int(n) => out.push_str(&n.to_string()),
+        ExprKind::Float(f) => out.push_str(&format!("{f:?}")),
+        ExprKind::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        ExprKind::Str(s) => out.push_str(&format!("{s:?}")),
+        ExprKind::Path(segs, _) => out.push_str(&segs.join("::")),
+        ExprKind::Unary { op, expr } => {
+            out.push_str(&format!("{op:?}("));
+            append_expr_fp(expr, out);
+            out.push(')');
+        }
+        ExprKind::Binary { op, lhs, rhs } => {
+            out.push('(');
+            append_expr_fp(lhs, out);
+            out.push_str(&format!("{op:?}"));
+            append_expr_fp(rhs, out);
+            out.push(')');
+        }
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            append_expr_fp(receiver, out);
+            out.push('.');
+            out.push_str(method);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                append_expr_fp(a, out);
+            }
+            out.push(')');
+        }
+        ExprKind::Call { callee, args, .. } => {
+            append_expr_fp(callee, out);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                append_expr_fp(a, out);
+            }
+            out.push(')');
+        }
+        other => out.push_str(&format!("{other:?}")),
     }
 }

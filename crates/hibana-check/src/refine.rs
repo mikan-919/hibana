@@ -310,6 +310,15 @@ impl<'a> GlobalCtx<'a> {
                             span,
                         ))
                     }
+                    (PhysicalRep::Str, PhysicalRep::Str) => Ok(Expr::new(
+                        ExprKind::StrCmp {
+                            op: *op,
+                            lhs: Box::new(la),
+                            rhs: Box::new(lb),
+                        },
+                        PhysicalRep::Bool,
+                        span,
+                    )),
                     _ => self.err("refine<T> の条件を実行時検査に変換できません", span),
                 }
             }
@@ -345,6 +354,11 @@ impl<'a> GlobalCtx<'a> {
             SymTerm::Bool(b) => Ok(Expr::new(
                 ExprKind::Lit(Lit::Bool(*b)),
                 PhysicalRep::Bool,
+                span,
+            )),
+            SymTerm::Str(s) => Ok(Expr::new(
+                ExprKind::Lit(Lit::Str(s.to_string())),
+                PhysicalRep::Str,
                 span,
             )),
             SymTerm::Var(v) | SymTerm::FloatVar(v) if *v == binder => {
