@@ -59,9 +59,16 @@ fn format_physical_rep_short(rep: &PhysicalRep) -> String {
 }
 
 pub(crate) fn try_compute_rep_display(cx: &mut GlobalCtx<'_>, hty: &HirType) -> Option<String> {
+    try_compute_rep_display_with_syms(cx, hty, &HashMap::new())
+}
+
+pub(crate) fn try_compute_rep_display_with_syms(
+    cx: &mut GlobalCtx<'_>,
+    hty: &HirType,
+    syms: &HashMap<HirLocalId, crate::smt::SymTerm>,
+) -> Option<String> {
     let subst = SubstEnv::default();
-    let syms = HashMap::new();
-    let ty = cx.resolve_type(hty, &subst, None, &syms).ok()?;
+    let ty = cx.resolve_type(hty, &subst, None, syms).ok()?;
     let mut facts = Vec::new();
     if let crate::ty::Ty::Refine { pred, .. } = &ty {
         facts.push(pred.clone());
@@ -483,4 +490,286 @@ pub(crate) fn module_origin_note(hir: &HirProgram, mod_id: ModuleId) -> Option<S
     } else {
         None
     }
+}
+
+/// 不変ローカル束縛・`for` ループ変数に対する定数値・有限要素ドメイン情報。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct LocalDomain {
+    pub const_int: Option<i64>,
+    pub const_lit: Option<String>,
+    pub const_elems: Option<Vec<String>>,
+    pub value_note: Option<String>,
+}
+
+fn md_code_span(s: &str) -> String {
+    if s.contains('`') {
+        format!("`` {s} ``")
+    } else {
+        format!("`{s}`")
+    }
+}
+
+fn escape_single_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub(crate) fn format_local_hover(
+    mutable: bool,
+    name: &str,
+    ty_display: &str,
+    value_note: Option<&str>,
+    rep_display: Option<&str>,
+) -> String {
+    let kw = if mutable { "let mut" } else { "let" };
+    let mut md = format!("```hibana\n{kw} {name}: {ty_display}\n```");
+    if let Some(vn) = value_note {
+        md.push_str(&format!("\n{vn}"));
+        if let Some(r) = rep_display {
+            md.push_str(&format!("  \n物理表現: `{r}`"));
+        }
+    } else if let Some(r) = rep_display {
+        md.push_str(&format!("\n物理表現: `{r}`"));
+    }
+    md
+}
+
+pub(crate) fn extract_const_int(e: &HirExpr) -> Option<i64> {
+    match &e.kind {
+        HirExprKind::Int(n) => Some(*n),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => match &expr.kind {
+            HirExprKind::Int(n) => n.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn format_const_elem(
+    tp: &TypePrintNames<'_>,
+    domains: &HashMap<HirLocalId, LocalDomain>,
+    e: &HirExpr,
+) -> Option<String> {
+    match &e.kind {
+        HirExprKind::Int(n) => Some(n.to_string()),
+        HirExprKind::Float(x) => Some(format!("{x}")),
+        HirExprKind::Bool(b) => Some(b.to_string()),
+        HirExprKind::Str(s) => Some(format!("'{}'", escape_single_quoted(s))),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } if matches!(expr.kind, HirExprKind::Int(_) | HirExprKind::Float(_)) => {
+            format_const_elem(tp, domains, expr).map(|v| format!("-{v}"))
+        }
+        HirExprKind::Local(id) => domains.get(id).and_then(|d| d.const_lit.clone()),
+        HirExprKind::EnumLit {
+            enum_id,
+            variant_index,
+            fields,
+            ..
+        } => {
+            let en = tp.hir.enums.iter().find(|x| x.id == *enum_id)?;
+            let var = en.variants.get(*variant_index)?;
+            if fields.is_empty() {
+                Some(var.name.clone())
+            } else {
+                let fs: Option<Vec<String>> = fields
+                    .iter()
+                    .map(|f| format_const_elem(tp, domains, f))
+                    .collect();
+                Some(format!("{}({})", var.name, fs?.join(", ")))
+            }
+        }
+        HirExprKind::StructLit {
+            struct_id, fields, ..
+        } => {
+            let st = tp.hir.structs.iter().find(|x| x.id == *struct_id)?;
+            if st.is_tuple {
+                let fs: Option<Vec<String>> = fields
+                    .iter()
+                    .map(|(_, f)| format_const_elem(tp, domains, f))
+                    .collect();
+                Some(format!("{}({})", st.name, fs?.join(", ")))
+            } else if fields.len() <= 4 {
+                let fs: Option<Vec<String>> = fields
+                    .iter()
+                    .map(|(n, f)| format_const_elem(tp, domains, f).map(|v| format!("{n}: {v}")))
+                    .collect();
+                Some(format!("{} {{ {} }}", st.name, fs?.join(", ")))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn format_list_preview(items: &[String], cap: usize, dedup: bool) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut truncated = false;
+    for it in items {
+        if dedup && out.contains(&it.as_str()) {
+            continue;
+        }
+        if out.len() >= cap {
+            truncated = true;
+            break;
+        }
+        out.push(it.as_str());
+    }
+    if truncated {
+        format!("{}, ...", out.join(", "))
+    } else {
+        out.join(", ")
+    }
+}
+
+fn extract_range_bound_locals(ty: &HirType) -> Option<(HirLocalId, HirLocalId)> {
+    let HirTypeKind::Refine { binder, pred, .. } = &ty.kind else {
+        return None;
+    };
+    let HirExprKind::Binary {
+        op: BinaryOp::And,
+        lhs,
+        rhs,
+    } = &pred.kind
+    else {
+        return None;
+    };
+    let (
+        HirExprKind::Binary {
+            op: BinaryOp::Ge,
+            lhs: ge_l,
+            rhs: ge_r,
+        },
+        HirExprKind::Binary {
+            op: BinaryOp::Lt,
+            lhs: lt_l,
+            rhs: lt_r,
+        },
+    ) = (&lhs.kind, &rhs.kind)
+    else {
+        return None;
+    };
+    match (&ge_l.kind, &ge_r.kind, &lt_l.kind, &lt_r.kind) {
+        (
+            HirExprKind::Local(b1),
+            HirExprKind::Local(start_id),
+            HirExprKind::Local(b2),
+            HirExprKind::Local(end_id),
+        ) if b1 == binder && b2 == binder => Some((*start_id, *end_id)),
+        _ => None,
+    }
+}
+
+pub(crate) fn infer_let_domain(
+    tp: &TypePrintNames<'_>,
+    domains: &HashMap<HirLocalId, LocalDomain>,
+    name: &str,
+    mutable: bool,
+    ty: Option<&HirType>,
+    init: &HirExpr,
+) -> (LocalDomain, Option<String>) {
+    if mutable {
+        return (LocalDomain::default(), None);
+    }
+    let const_int = match &init.kind {
+        HirExprKind::Local(id) => domains.get(id).and_then(|d| d.const_int),
+        _ => extract_const_int(init),
+    };
+    let const_lit = format_const_elem(tp, domains, init);
+    let synthetic_print = if name.starts_with("$for_") {
+        const_lit.clone().or_else(|| {
+            if let HirExprKind::Local(id) = &init.kind {
+                tp.locals.get(id).cloned()
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let const_elems = match &init.kind {
+        HirExprKind::Array(items) if !items.is_empty() && items.len() <= 64 => items
+            .iter()
+            .map(|it| format_const_elem(tp, domains, it))
+            .collect(),
+        HirExprKind::Local(src_id) => domains.get(src_id).and_then(|d| d.const_elems.clone()),
+        _ => None,
+    };
+
+    let value_note = if let HirExprKind::Index { base, index } = &init.kind {
+        let base_elems = match &base.kind {
+            HirExprKind::Local(vec_id) => domains.get(vec_id).and_then(|d| d.const_elems.clone()),
+            HirExprKind::Array(items) if !items.is_empty() && items.len() <= 64 => items
+                .iter()
+                .map(|it| format_const_elem(tp, domains, it))
+                .collect(),
+            _ => None,
+        };
+        if let Some(elems) = base_elems
+            && !elems.is_empty()
+        {
+            let idx_const = match &index.kind {
+                HirExprKind::Local(iid) => domains.get(iid).and_then(|d| d.const_int),
+                _ => extract_const_int(index),
+            };
+            if let Some(k) = idx_const
+                && k >= 0
+                && (k as usize) < elems.len()
+            {
+                Some(format!("値: {}", md_code_span(&elems[k as usize])))
+            } else {
+                let joined = format_list_preview(&elems, 12, true);
+                Some(format!("値: {}", md_code_span(&joined)))
+            }
+        } else {
+            None
+        }
+    } else if let Some(hty) = ty
+        && let Some((start_id, end_id)) = extract_range_bound_locals(hty)
+        && let (Some(lo), Some(hi)) = (
+            domains.get(&start_id).and_then(|d| d.const_int),
+            domains.get(&end_id).and_then(|d| d.const_int),
+        )
+        && lo < hi
+    {
+        if (i128::from(hi) - i128::from(lo)) <= 12 {
+            let vals: Vec<String> = (lo..hi).map(|n| n.to_string()).collect();
+            Some(format!("値: `{}`", vals.join(", ")))
+        } else {
+            Some(format!("値: `{lo}..{hi}`"))
+        }
+    } else if !name.starts_with('$')
+        && let Some(elems) = &const_elems
+        && !elems.is_empty()
+    {
+        let joined = format_list_preview(elems, 12, false);
+        Some(format!("要素: {}", md_code_span(&format!("[{joined}]"))))
+    } else {
+        None
+    };
+
+    (
+        LocalDomain {
+            const_int,
+            const_lit,
+            const_elems,
+            value_note,
+        },
+        synthetic_print,
+    )
 }

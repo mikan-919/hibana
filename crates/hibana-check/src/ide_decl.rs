@@ -5,7 +5,7 @@ use crate::ide::{
     IdeAnalysis, IdeCompletionItem, IdeDocSymbol, IdeOccurrence, IdeScopeLocal, IdeSymbolKind,
 };
 use crate::ide_fmt::{
-    TypePrintNames, format_alias_hover, format_verify_hover, try_compute_rep_display,
+    LocalDomain, TypePrintNames, format_alias_hover, format_verify_hover, try_compute_rep_display,
 };
 use crate::ide_span::{
     append_doc_md, decl_name_span, doc_for_span, param_name_span, verify_header_span,
@@ -230,6 +230,7 @@ pub(crate) fn index_functions_and_verifies(
                     hir_ty: Some(p.ty.clone()),
                     ty_display: ty_s.clone(),
                     rep_display: rep_s.clone(),
+                    domain: LocalDomain::default(),
                 },
             );
             out.scope_locals.push(IdeScopeLocal {
@@ -305,6 +306,7 @@ pub(crate) fn index_functions_and_verifies(
                     hir_ty: Some(p.ty.clone()),
                     ty_display: ty_s.clone(),
                     rep_display: rep_s.clone(),
+                    domain: LocalDomain::default(),
                 },
             );
             out.scope_locals.push(IdeScopeLocal {

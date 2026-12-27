@@ -3,9 +3,11 @@
 use crate::decl::GlobalCtx;
 use crate::ide::{IdeAnalysis, IdeOccurrence, IdeScopeLocal};
 use crate::ide_fmt::{
-    TypePrintNames, format_alias_hover, format_enum_hover, format_struct_hover, module_origin_note,
-    trait_name_in_hir, try_compute_rep_display,
+    LocalDomain, TypePrintNames, format_local_hover, format_struct_hover, infer_let_domain,
+    module_origin_note, trait_name_in_hir, try_compute_rep_display,
+    try_compute_rep_display_with_syms,
 };
+pub(crate) use crate::ide_span::index_hir_type;
 use crate::ide_span::{
     append_doc_md, assign_name_span, callee_head_span, decl_name_span, doc_for_span,
     effect_call_span, field_decl_span_and_doc, let_name_span, member_after_dot_span,
@@ -25,92 +27,7 @@ pub(crate) struct LocalInfo {
     pub hir_ty: Option<HirType>,
     pub ty_display: String,
     pub rep_display: Option<String>,
-}
-
-pub(crate) fn index_hir_type(
-    cx: &mut GlobalCtx<'_>,
-    tp: &TypePrintNames<'_>,
-    ty: &HirType,
-    out: &mut IdeAnalysis,
-) {
-    if ty.span.start.line == 0 {
-        return;
-    }
-    match &ty.kind {
-        HirTypeKind::Struct(sid, args) => {
-            if let Some(&s) = cx.structs_hir.get(sid)
-                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &s.name)
-            {
-                let mut md = format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s));
-                let doc = doc_for_span(cx.hir, s.span);
-                append_doc_md(&mut md, doc.as_deref());
-                if let Some(note) = module_origin_note(cx.hir, s.module) {
-                    md.push_str(&format!("\n\n{note}"));
-                }
-                let def_sp = decl_name_span(cx.hir, s.span, &s.name, false);
-                out.occurrences.push(IdeOccurrence {
-                    span: head_sp,
-                    def_span: def_sp,
-                    hover_markdown: md,
-                    is_def: false,
-                });
-            }
-            for a in args {
-                index_hir_type(cx, tp, a, out);
-            }
-        }
-        HirTypeKind::Enum(eid, args) => {
-            if let Some(&e) = cx.enums_hir.get(eid)
-                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &e.name)
-            {
-                let mut md = format!("```hibana\n{}\n```", format_enum_hover(cx.hir, e));
-                let doc = doc_for_span(cx.hir, e.span);
-                append_doc_md(&mut md, doc.as_deref());
-                let def_sp = decl_name_span(cx.hir, e.span, &e.name, false);
-                out.occurrences.push(IdeOccurrence {
-                    span: head_sp,
-                    def_span: def_sp,
-                    hover_markdown: md,
-                    is_def: false,
-                });
-            }
-            for a in args {
-                index_hir_type(cx, tp, a, out);
-            }
-        }
-        HirTypeKind::Alias(aid, args) => {
-            if let Some(&a) = cx.aliases.get(aid)
-                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &a.name)
-            {
-                let mut md = format!("```hibana\n{}\n```", format_alias_hover(cx.hir, a));
-                if let Some(rep_s) = try_compute_rep_display(cx, &a.ty) {
-                    md.push_str(&format!("\n物理表現: `{rep_s}`"));
-                }
-                let doc = doc_for_span(cx.hir, a.span);
-                append_doc_md(&mut md, doc.as_deref());
-                let def_sp = decl_name_span(cx.hir, a.span, &a.name, false);
-                out.occurrences.push(IdeOccurrence {
-                    span: head_sp,
-                    def_span: def_sp,
-                    hover_markdown: md,
-                    is_def: false,
-                });
-            }
-            for ar in args {
-                index_hir_type(cx, tp, ar, out);
-            }
-        }
-        HirTypeKind::Vec(inner) | HirTypeKind::Ref(inner) => index_hir_type(cx, tp, inner, out),
-        HirTypeKind::Fn { params, ret, .. } => {
-            for p in params {
-                index_hir_type(cx, tp, p, out);
-            }
-            index_hir_type(cx, tp, ret, out);
-        }
-        HirTypeKind::Refine { base, .. } => index_hir_type(cx, tp, base, out),
-        _ => {}
-    }
-    let _ = tp;
+    pub domain: LocalDomain,
 }
 
 pub(crate) fn walk_block(
@@ -136,19 +53,33 @@ pub(crate) fn walk_block(
                 }
                 let inferred_init = walk_expr(cx, tp, locals, fn_hovers, init, out);
                 let chosen_ty = ty.clone().or(inferred_init);
-                tp.locals.insert(*id, name.clone());
+                let domains: HashMap<HirLocalId, LocalDomain> =
+                    locals.iter().map(|(k, v)| (*k, v.domain.clone())).collect();
+                let (domain, synthetic_print) =
+                    infer_let_domain(tp, &domains, name, *mutable, ty.as_ref(), init);
+                tp.locals
+                    .insert(*id, synthetic_print.unwrap_or_else(|| name.clone()));
+                let const_syms: HashMap<HirLocalId, crate::smt::SymTerm> = domains
+                    .iter()
+                    .filter_map(|(k, d)| {
+                        d.const_int
+                            .map(|n| (*k, crate::smt::SymTerm::Int(i128::from(n))))
+                    })
+                    .collect();
                 let ty_s = chosen_ty
                     .as_ref()
                     .map(|t| tp.fmt_type(t))
                     .unwrap_or_else(|| "_".into());
                 let rep_s = chosen_ty
                     .as_ref()
-                    .and_then(|t| try_compute_rep_display(cx, t));
-                let kw = if *mutable { "let mut" } else { "let" };
-                let mut hover = format!("```hibana\n{kw} {name}: {ty_s}\n```");
-                if let Some(r) = &rep_s {
-                    hover.push_str(&format!("\n物理表現: `{r}`"));
-                }
+                    .and_then(|t| try_compute_rep_display_with_syms(cx, t, &const_syms));
+                let hover = format_local_hover(
+                    *mutable,
+                    name,
+                    &ty_s,
+                    domain.value_note.as_deref(),
+                    rep_s.as_deref(),
+                );
                 let rhs_off = ty
                     .as_ref()
                     .map(|t| t.span.start.offset)
@@ -180,6 +111,7 @@ pub(crate) fn walk_block(
                         hir_ty: chosen_ty,
                         ty_display: ty_s,
                         rep_display: rep_s,
+                        domain,
                     },
                 );
             }
@@ -197,13 +129,15 @@ pub(crate) fn walk_block(
                     && let Some(lhs_sp) =
                         assign_name_span(cx.hir, *span, &info.name, value.span.start.offset)
                 {
-                    let kw = if info.mutable { "let mut" } else { "let" };
                     out.occurrences.push(IdeOccurrence {
                         span: lhs_sp,
                         def_span: info.def_span,
-                        hover_markdown: format!(
-                            "```hibana\n{kw} {}: {}\n```",
-                            info.name, info.ty_display
+                        hover_markdown: format_local_hover(
+                            info.mutable,
+                            &info.name,
+                            &info.ty_display,
+                            info.domain.value_note.as_deref(),
+                            info.rep_display.as_deref(),
                         ),
                         is_def: false,
                     });
@@ -286,6 +220,7 @@ fn walk_pat(
                     hir_ty: scrut_ty.cloned(),
                     ty_display: ty_s,
                     rep_display: rep_s,
+                    domain: LocalDomain::default(),
                 },
             );
         }
@@ -430,11 +365,13 @@ fn walk_expr(
                         == Some(info.name.as_str())
                 });
                 if is_surface {
-                    let kw = if info.mutable { "let mut" } else { "let" };
-                    let mut md = format!("```hibana\n{kw} {}: {}\n```", info.name, info.ty_display);
-                    if let Some(r) = &info.rep_display {
-                        md.push_str(&format!("\n物理表現: `{r}`"));
-                    }
+                    let md = format_local_hover(
+                        info.mutable,
+                        &info.name,
+                        &info.ty_display,
+                        info.domain.value_note.as_deref(),
+                        info.rep_display.as_deref(),
+                    );
                     out.occurrences.push(IdeOccurrence {
                         span: expr.span,
                         def_span: info.def_span,
@@ -821,6 +758,7 @@ fn walk_expr(
                         hir_ty: p.ty.clone(),
                         ty_display: ty_s.clone(),
                         rep_display: None,
+                        domain: LocalDomain::default(),
                     },
                 );
                 out.scope_locals.push(IdeScopeLocal {
@@ -878,6 +816,7 @@ fn walk_expr(
                                 hir_ty: p.ty.clone(),
                                 ty_display: "_".into(),
                                 rep_display: None,
+                                domain: LocalDomain::default(),
                             },
                         );
                     }

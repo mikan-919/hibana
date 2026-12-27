@@ -136,6 +136,7 @@ impl LowerCtx {
             ForIter::Range { start, end } => {
                 let hstart = self.lower_expr(start)?;
                 let hend = self.lower_expr(end)?;
+                let iter_span = hstart.span.merge(hend.span);
                 let start_id = self.fresh_local();
                 let idx_id = self.fresh_local();
                 let end_id = self.fresh_local();
@@ -173,7 +174,7 @@ impl LowerCtx {
                             span,
                         }),
                         binder: b_v,
-                        binder_name: "v".into(),
+                        binder_name: var.to_string(),
                         pred: Box::new(HirExpr {
                             kind: HirExprKind::Binary {
                                 op: BinaryOp::And,
@@ -209,7 +210,7 @@ impl LowerCtx {
                             span,
                         }),
                     },
-                    span,
+                    span: iter_span,
                 };
                 out.push(HirStmt::Let {
                     id: start_id,
@@ -249,7 +250,7 @@ impl LowerCtx {
                         ty: Some(var_ty),
                         init: HirExpr {
                             kind: HirExprKind::Local(idx_id),
-                            span,
+                            span: iter_span,
                         },
                         span,
                     },
@@ -307,6 +308,7 @@ impl LowerCtx {
             }
             ForIter::Collection(coll) => {
                 let hcoll = self.lower_expr(coll)?;
+                let iter_span = hcoll.span;
                 let vec_id = self.fresh_local();
                 let idx_id = self.fresh_local();
                 let refine_b = self.fresh_local();
@@ -374,7 +376,7 @@ impl LowerCtx {
                                     span,
                                 }),
                             },
-                            span,
+                            span: iter_span,
                         },
                         span,
                     },

@@ -5,10 +5,10 @@ use crate::ide::{
     IdeAnalysis, IdeCompletionItem, IdeDocSymbol, IdeOccurrence, IdeScopeLocal, IdeSymbolKind,
 };
 use crate::ide_fmt::{
-    TypePrintNames, format_trait_hover, module_origin_note, trait_name_in_hir,
-    try_compute_rep_display,
+    LocalDomain, TypePrintNames, format_alias_hover, format_enum_hover, format_struct_hover,
+    format_trait_hover, module_origin_note, trait_name_in_hir, try_compute_rep_display,
 };
-use crate::ide_walk::{LocalInfo, index_hir_type, unwrap_base_type, walk_block};
+use crate::ide_walk::{LocalInfo, unwrap_base_type, walk_block};
 use hibana_hir::{HirFnId, HirLocalId, HirProgram, HirType, HirTypeKind, ModuleId};
 use hibana_span::Span;
 use hibana_syntax::doc::{
@@ -433,6 +433,7 @@ pub(crate) fn index_impls(
                     hir_ty: Some(imp.target_ty.clone()),
                     ty_display: target_s.clone(),
                     rep_display: self_rep.clone(),
+                    domain: LocalDomain::default(),
                 },
             );
             out.scope_locals.push(IdeScopeLocal {
@@ -473,6 +474,7 @@ pub(crate) fn index_impls(
                         hir_ty: Some(p.ty.clone()),
                         ty_display: ty_s.clone(),
                         rep_display: rep_s.clone(),
+                        domain: LocalDomain::default(),
                     },
                 );
                 out.scope_locals.push(IdeScopeLocal {
@@ -670,4 +672,90 @@ fn same_type_head(a: &HirTypeKind, b: &HirTypeKind) -> bool {
         (HirTypeKind::Enum(e1, _), HirTypeKind::Enum(e2, _)) => e1 == e2,
         _ => false,
     }
+}
+
+pub(crate) fn index_hir_type(
+    cx: &mut GlobalCtx<'_>,
+    tp: &TypePrintNames<'_>,
+    ty: &HirType,
+    out: &mut IdeAnalysis,
+) {
+    if ty.span.start.line == 0 {
+        return;
+    }
+    match &ty.kind {
+        HirTypeKind::Struct(sid, args) => {
+            if let Some(&s) = cx.structs_hir.get(sid)
+                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &s.name)
+            {
+                let mut md = format!("```hibana\n{}\n```", format_struct_hover(cx.hir, s));
+                let doc = doc_for_span(cx.hir, s.span);
+                append_doc_md(&mut md, doc.as_deref());
+                if let Some(note) = module_origin_note(cx.hir, s.module) {
+                    md.push_str(&format!("\n\n{note}"));
+                }
+                let def_sp = decl_name_span(cx.hir, s.span, &s.name, false);
+                out.occurrences.push(IdeOccurrence {
+                    span: head_sp,
+                    def_span: def_sp,
+                    hover_markdown: md,
+                    is_def: false,
+                });
+            }
+            for a in args {
+                index_hir_type(cx, tp, a, out);
+            }
+        }
+        HirTypeKind::Enum(eid, args) => {
+            if let Some(&e) = cx.enums_hir.get(eid)
+                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &e.name)
+            {
+                let mut md = format!("```hibana\n{}\n```", format_enum_hover(cx.hir, e));
+                let doc = doc_for_span(cx.hir, e.span);
+                append_doc_md(&mut md, doc.as_deref());
+                let def_sp = decl_name_span(cx.hir, e.span, &e.name, false);
+                out.occurrences.push(IdeOccurrence {
+                    span: head_sp,
+                    def_span: def_sp,
+                    hover_markdown: md,
+                    is_def: false,
+                });
+            }
+            for a in args {
+                index_hir_type(cx, tp, a, out);
+            }
+        }
+        HirTypeKind::Alias(aid, args) => {
+            if let Some(&a) = cx.aliases.get(aid)
+                && let Some(head_sp) = callee_head_span(cx.hir, ty.span, &a.name)
+            {
+                let mut md = format!("```hibana\n{}\n```", format_alias_hover(cx.hir, a));
+                if let Some(rep_s) = try_compute_rep_display(cx, &a.ty) {
+                    md.push_str(&format!("\n物理表現: `{rep_s}`"));
+                }
+                let doc = doc_for_span(cx.hir, a.span);
+                append_doc_md(&mut md, doc.as_deref());
+                let def_sp = decl_name_span(cx.hir, a.span, &a.name, false);
+                out.occurrences.push(IdeOccurrence {
+                    span: head_sp,
+                    def_span: def_sp,
+                    hover_markdown: md,
+                    is_def: false,
+                });
+            }
+            for ar in args {
+                index_hir_type(cx, tp, ar, out);
+            }
+        }
+        HirTypeKind::Vec(inner) | HirTypeKind::Ref(inner) => index_hir_type(cx, tp, inner, out),
+        HirTypeKind::Fn { params, ret, .. } => {
+            for p in params {
+                index_hir_type(cx, tp, p, out);
+            }
+            index_hir_type(cx, tp, ret, out);
+        }
+        HirTypeKind::Refine { base, .. } => index_hir_type(cx, tp, base, out),
+        _ => {}
+    }
+    let _ = tp;
 }

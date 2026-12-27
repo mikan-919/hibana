@@ -161,6 +161,43 @@ impl LspTestClient {
             "expected exit code 0 after shutdown->exit, got {status:?}"
         );
     }
+
+    fn pos_params(uri: &str, line: i64, col: i64) -> Json {
+        Json::obj(vec![
+            (
+                "textDocument",
+                Json::obj(vec![("uri", Json::Str(uri.into()))]),
+            ),
+            (
+                "position",
+                Json::obj(vec![
+                    ("line", Json::Int(line)),
+                    ("character", Json::Int(col)),
+                ]),
+            ),
+        ])
+    }
+
+    fn hover_raw(&mut self, uri: &str, line: i64, col: i64) -> Json {
+        self.request("textDocument/hover", Self::pos_params(uri, line, col))
+    }
+
+    fn hover_md(&mut self, uri: &str, line: i64, col: i64) -> String {
+        let resp = self.hover_raw(uri, line, col);
+        resp.get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(Json::as_str)
+            .unwrap_or_else(|| panic!("expected hover at {line}:{col}, got {resp:?}"))
+            .to_string()
+    }
+
+    fn def_line(&mut self, uri: &str, line: i64, col: i64) -> Option<i64> {
+        let resp = self.request("textDocument/definition", Self::pos_params(uri, line, col));
+        resp.get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64)
+    }
 }
 
 fn write_sql_workspace(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
@@ -634,27 +671,7 @@ fn main() {
     // 1. `@section` にホバーすると `fn main()` に誤フォールバックせず、
     //    `macro TaggedBlock` のシグネチャ・外側 `///`・`section` 側の `quote { /// ... }` 分岐展開テキストが返る
     let (sec_line, sec_col) = find_line_col("@section");
-    let sec_hover = client.request(
-        "textDocument/hover",
-        Json::obj(vec![
-            (
-                "textDocument",
-                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
-            ),
-            (
-                "position",
-                Json::obj(vec![
-                    ("line", Json::Int(sec_line)),
-                    ("character", Json::Int(sec_col + 3)),
-                ]),
-            ),
-        ]),
-    );
-    let sec_md = sec_hover
-        .get("contents")
-        .and_then(|c| c.get("value"))
-        .and_then(Json::as_str)
-        .expect("@section hover markdown");
+    let sec_md = client.hover_md(&main_uri, sec_line, sec_col + 3);
     assert!(
         !sec_md.contains("fn main"),
         "must not leak enclosing fn main: {sec_md}"
@@ -675,52 +692,14 @@ fn main() {
 
     // `@section` で定義ジャンプすると `macro TaggedBlock` の宣言行へ飛ぶ
     let (macro_decl_line, _) = find_line_col("macro TaggedBlock");
-    let sec_def = client.request(
-        "textDocument/definition",
-        Json::obj(vec![
-            (
-                "textDocument",
-                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
-            ),
-            (
-                "position",
-                Json::obj(vec![
-                    ("line", Json::Int(sec_line)),
-                    ("character", Json::Int(sec_col + 3)),
-                ]),
-            ),
-        ]),
+    assert_eq!(
+        client.def_line(&main_uri, sec_line, sec_col + 3),
+        Some(macro_decl_line)
     );
-    let def_line = sec_def
-        .get("range")
-        .and_then(|r| r.get("start"))
-        .and_then(|s| s.get("line"))
-        .and_then(Json::as_i64);
-    assert_eq!(def_line, Some(macro_decl_line));
 
     // 2. `@memo` にホバーすると else 側の `quote { /// ... }` 分岐展開テキスト（`@memo` / `draft note`）に切り替わる
     let (memo_line, memo_col) = find_line_col("@memo");
-    let memo_hover = client.request(
-        "textDocument/hover",
-        Json::obj(vec![
-            (
-                "textDocument",
-                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
-            ),
-            (
-                "position",
-                Json::obj(vec![
-                    ("line", Json::Int(memo_line)),
-                    ("character", Json::Int(memo_col + 2)),
-                ]),
-            ),
-        ]),
-    );
-    let memo_md = memo_hover
-        .get("contents")
-        .and_then(|c| c.get("value"))
-        .and_then(Json::as_str)
-        .expect("@memo hover markdown");
+    let memo_md = client.hover_md(&main_uri, memo_line, memo_col + 2);
     assert!(
         memo_md.contains("タグ種別に応じてブロックを装飾展開するマクロ"),
         "memo_md={memo_md}"
@@ -733,27 +712,7 @@ fn main() {
 
     // 3. マクロブロック内部の `v` や通常の `add_pair` 呼び出しではそれぞれの型・関数の `///` docstring が出る
     let (call_line, call_col) = find_line_col("add_pair(10");
-    let fn_hover = client.request(
-        "textDocument/hover",
-        Json::obj(vec![
-            (
-                "textDocument",
-                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
-            ),
-            (
-                "position",
-                Json::obj(vec![
-                    ("line", Json::Int(call_line)),
-                    ("character", Json::Int(call_col + 2)),
-                ]),
-            ),
-        ]),
-    );
-    let fn_md = fn_hover
-        .get("contents")
-        .and_then(|c| c.get("value"))
-        .and_then(Json::as_str)
-        .expect("add_pair hover");
+    let fn_md = client.hover_md(&main_uri, call_line, call_col + 2);
     assert!(
         fn_md.contains("2つの整数を加算して返す関数"),
         "fn_md={fn_md}"
@@ -761,25 +720,103 @@ fn main() {
 
     // 数値リテラル `10` 上では `add_pair` や `let v` や `fn main` に誤爆せず Null を返す
     let (_, lit_col) = find_line_col("10, 20");
-    let lit_hover = client.request(
-        "textDocument/hover",
-        Json::obj(vec![
-            (
-                "textDocument",
-                Json::obj(vec![("uri", Json::Str(main_uri.clone()))]),
-            ),
-            (
-                "position",
-                Json::obj(vec![
-                    ("line", Json::Int(call_line)),
-                    ("character", Json::Int(lit_col + 1)),
-                ]),
-            ),
-        ]),
-    );
+    let lit_hover = client.hover_raw(&main_uri, call_line, lit_col + 1);
     assert!(
         lit_hover.is_null(),
         "numeric literal inside call must not trigger callee/fn hover: {lit_hover:?}"
+    );
+
+    client.shutdown_and_exit();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lsp_for_loop_binder_hover_displays_literal_candidates_and_def_jump() {
+    let dir = make_temp_dir("for_loop_candidates");
+    let main_path = dir.join("main.hb");
+    let main_uri = path_to_file_uri(&main_path);
+
+    let src = "pub type Digit = int[d -> 0 <= d && d < 10]\n\
+pub fn parse_digit(s: String) -> Result<Digit, String> with {} {\n\
+    let n = s.parse_int()?\n\
+    if 0 <= n && n < 10 { Ok(n) } else { Err('not a digit') }\n\
+}\n\
+fn main() {\n\
+    let digits: Vec<Digit> = [1, 3, 5, 7]\n\
+    for v in digits {\n\
+        put(v.to_string())\n\
+    }\n\
+    for sample in ['7', '42'] {\n\
+        match parse_digit(sample) {\n\
+            Ok(digit) -> put(digit.to_string()),\n\
+            Err(e) -> put(e),\n\
+        }\n\
+    }\n\
+    for idx in 0..4 {\n\
+        put(idx.to_string())\n\
+    }\n\
+}\n";
+    fs::write(&main_path, src).unwrap();
+
+    let mut client = LspTestClient::spawn();
+    let _ = client.request(
+        "initialize",
+        Json::obj(vec![("capabilities", Json::obj(vec![]))]),
+    );
+    client.notify("initialized", Json::obj(vec![]));
+    client.did_open(&main_uri, "hibana", 1, src);
+    client.sync_diagnostics(&main_uri);
+    assert!(
+        client.diags_for(&main_uri).is_empty(),
+        "unexpected diags: {:?}",
+        client.diags_for(&main_uri)
+    );
+
+    let find_pos = |needle: &str, char_offset: i64| -> (i64, i64) {
+        for (idx, line) in src.lines().enumerate() {
+            if let Some(byte_pos) = line.find(needle) {
+                let col: u32 = line[..byte_pos].chars().map(|c| c.len_utf16() as u32).sum();
+                return (idx as i64, col as i64 + char_offset);
+            }
+        }
+        panic!("needle not found: {needle}");
+    };
+
+    // 1. `for sample in ['7', '42']` の束縛子と本体内 `parse_digit(sample)` の両方で `'7', '42'` を表示
+    let (for_sample_line, for_sample_col) = find_pos("for sample in", 5);
+    let sample_bind_md = client.hover_md(&main_uri, for_sample_line, for_sample_col);
+    assert!(
+        sample_bind_md.contains("let sample: String") && sample_bind_md.contains("'7', '42'"),
+        "sample_bind_md={sample_bind_md}"
+    );
+    let (use_sample_line, use_sample_col) = find_pos("parse_digit(sample)", 13);
+    let sample_use_md = client.hover_md(&main_uri, use_sample_line, use_sample_col);
+    assert!(
+        sample_use_md.contains("let sample: String") && sample_use_md.contains("'7', '42'"),
+        "sample_use_md={sample_use_md}"
+    );
+    assert_eq!(
+        client.def_line(&main_uri, use_sample_line, use_sample_col),
+        Some(for_sample_line)
+    );
+
+    // 2. 不変ローカル配列 `digits` 経由の `for v in digits` でも `1, 3, 5, 7` と `uint8` を表示
+    let (for_v_line, for_v_col) = find_pos("for v in digits", 4);
+    let v_md = client.hover_md(&main_uri, for_v_line, for_v_col);
+    assert!(
+        v_md.contains("let v: Digit") && v_md.contains("1, 3, 5, 7") && v_md.contains("uint8"),
+        "v_md={v_md}"
+    );
+
+    // 3. `for idx in 0..4` でも `$for_start` を漏らさず `0, 1, 2, 3` と `uint8` を表示
+    let (for_idx_line, for_idx_col) = find_pos("for idx in 0..4", 5);
+    let idx_md = client.hover_md(&main_uri, for_idx_line, for_idx_col);
+    assert!(
+        idx_md.contains("idx >= 0 && idx < 4")
+            && idx_md.contains("0, 1, 2, 3")
+            && idx_md.contains("uint8")
+            && !idx_md.contains("$for_"),
+        "idx_md={idx_md}"
     );
 
     client.shutdown_and_exit();
