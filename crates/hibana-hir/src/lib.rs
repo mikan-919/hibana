@@ -6,7 +6,9 @@ pub use hibana_syntax::{BinaryOp, UnaryOp};
 use std::path::Path;
 
 mod loader;
+mod loader_expand;
 mod lower;
+mod sql;
 mod stdlib;
 mod stdlib_collections;
 mod stdlib_crypto;

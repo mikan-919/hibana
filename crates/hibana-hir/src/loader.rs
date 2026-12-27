@@ -9,9 +9,8 @@ use crate::stdlib_url::STD_URL_SOURCE;
 use crate::{ENTRY_MODULE, HirProgram, ModuleId};
 use hibana_span::{Error, R, SourceFile, SourceId, Span};
 use hibana_syntax::lexer::{Token, lex_text_apostrophes, lex_with_origin};
-use hibana_syntax::macro_pat::{MacroGrammar, MacroUseEntry};
-use hibana_syntax::parser::{MacroEnv, parse_tokens_with_macros, scan_module_header};
-use hibana_syntax::{Item, Program, UseDecl, UseSelection};
+use hibana_syntax::parser::scan_module_header;
+use hibana_syntax::{Item, Program, UseDecl};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,23 +24,54 @@ pub(crate) struct LoadedModule {
     pub ast: Program,
 }
 
-struct StagedModule {
-    id: ModuleId,
-    source_id: SourceId,
-    display_prefix: String,
-    is_builtin_lib: bool,
-    is_spec_only: bool,
-    companion_of: Option<ModuleId>,
-    text: String,
-    tokens: Vec<Token>,
-    alt_tokens: Option<Vec<Token>>,
-    header_uses: Vec<UseDecl>,
-    header_macros: Vec<Item>,
-    preparsed_ast: Option<Program>,
+pub(crate) struct StagedModule {
+    pub(crate) id: ModuleId,
+    pub(crate) source_id: SourceId,
+    pub(crate) display_prefix: String,
+    pub(crate) is_builtin_lib: bool,
+    pub(crate) is_spec_only: bool,
+    pub(crate) companion_of: Option<ModuleId>,
+    pub(crate) text: String,
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) alt_tokens: Option<Vec<Token>>,
+    pub(crate) header_uses: Vec<UseDecl>,
+    pub(crate) header_macros: Vec<Item>,
+    pub(crate) preparsed_ast: Option<Program>,
+}
+
+impl StagedModule {
+    fn from_preparsed(
+        id: ModuleId,
+        source_id: SourceId,
+        display_prefix: String,
+        ast: Program,
+    ) -> Self {
+        let header_uses = ast.uses.clone();
+        let header_macros = ast
+            .items
+            .iter()
+            .filter(|it| matches!(it, Item::Syntax(_) | Item::Macro(_)))
+            .cloned()
+            .collect();
+        Self {
+            id,
+            source_id,
+            display_prefix,
+            is_builtin_lib: false,
+            is_spec_only: false,
+            companion_of: None,
+            text: String::new(),
+            tokens: Vec::new(),
+            alt_tokens: None,
+            header_uses,
+            header_macros,
+            preparsed_ast: Some(ast),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum ModuleKey {
+pub(crate) enum ModuleKey {
     Entry,
     Std,
     StdMath,
@@ -98,11 +128,15 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
         .to_string();
 
     if let Some(stem) = file_name.strip_suffix(".spec.hb") {
-        // `.spec.hb` が直接指定された場合、同ディレクトリに `<stem>.hb` が存在すればそちらを ENTRY_MODULE (非 spec) とし、
-        // 指定された `.spec.hb` をコンパニオン仕様モジュールとして対にする。無ければ単体仕様モジュールとして検証する。
-        let impl_candidate = base_dir
-            .unwrap_or_else(|| Path::new("."))
-            .join(format!("{stem}.hb"));
+        let dir = base_dir.unwrap_or_else(|| Path::new("."));
+        let hb_cand = dir.join(format!("{stem}.hb"));
+        let sql_cand = dir.join(format!("{stem}.sql"));
+        if hb_cand.is_file() && sql_cand.is_file() {
+            return Err(Error::new(format!(
+                "モジュール '{stem}' に対して .hb と .sql の両方が存在します"
+            )));
+        }
+        let impl_candidate = if hb_cand.is_file() { hb_cand } else { sql_cand };
         if let Ok(impl_canon) = fs::canonicalize(&impl_candidate)
             && let Ok(impl_src) = fs::read_to_string(&impl_canon)
         {
@@ -112,7 +146,11 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
-            loader.register_entry_src(&impl_src, false, false, impl_fname)?;
+            if impl_fname.ends_with(".sql") {
+                loader.register_entry_sql(&impl_canon, &impl_src, impl_fname)?;
+            } else {
+                loader.register_entry_src(&impl_src, false, false, impl_fname)?;
+            }
             loader
                 .by_key
                 .insert(ModuleKey::File(impl_canon.clone()), ENTRY_MODULE);
@@ -156,7 +194,11 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
     }
 
     let mut loader = ModuleLoader::new(base_dir);
-    loader.register_entry_src(entry_src, false, false, String::new())?;
+    if file_name.ends_with(".sql") {
+        loader.register_entry_sql(entry_path, entry_src, file_name.clone())?;
+    } else {
+        loader.register_entry_src(entry_src, false, false, String::new())?;
+    }
     if let Some(c) = &canonical_opt {
         loader
             .by_key
@@ -164,7 +206,10 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
     }
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    if let Some(stem) = file_name.strip_suffix(".hb") {
+    if let Some(stem) = file_name
+        .strip_suffix(".hb")
+        .or_else(|| file_name.strip_suffix(".sql"))
+    {
         let dir = canonical_opt
             .as_deref()
             .and_then(Path::parent)
@@ -199,18 +244,18 @@ pub fn load_and_lower_builtin_runtime_str(entry_src: &str) -> R<HirProgram> {
     )
 }
 
-struct ModuleLoader {
-    root_dir: Option<PathBuf>,
-    sources: Vec<SourceFile>,
-    staged: Vec<StagedModule>,
-    by_key: HashMap<ModuleKey, ModuleId>,
-    std_mod_id: ModuleId,
-    std_math_mod_id: ModuleId,
-    std_build_mod_id: ModuleId,
-    std_fs_mod_id: ModuleId,
-    std_env_mod_id: ModuleId,
-    std_collections_mod_id: ModuleId,
-    resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
+pub(crate) struct ModuleLoader {
+    pub(crate) root_dir: Option<PathBuf>,
+    pub(crate) sources: Vec<SourceFile>,
+    pub(crate) staged: Vec<StagedModule>,
+    pub(crate) by_key: HashMap<ModuleKey, ModuleId>,
+    pub(crate) std_mod_id: ModuleId,
+    pub(crate) std_math_mod_id: ModuleId,
+    pub(crate) std_build_mod_id: ModuleId,
+    pub(crate) std_fs_mod_id: ModuleId,
+    pub(crate) std_env_mod_id: ModuleId,
+    pub(crate) std_collections_mod_id: ModuleId,
+    pub(crate) resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
 }
 
 type ScannedHeader = (Vec<Token>, Option<Vec<Token>>, Vec<UseDecl>, Vec<Item>);
@@ -284,33 +329,39 @@ impl ModuleLoader {
 
     fn register_entry_ast(&mut self, ast: Program) -> R<()> {
         let sid = SourceId(0);
-        let mid = ENTRY_MODULE;
         self.sources.push(SourceFile {
             id: sid,
             name: String::new(),
         });
-        let header_uses = ast.uses.clone();
-        let header_macros = ast
-            .items
-            .iter()
-            .filter(|it| matches!(it, Item::Syntax(_) | Item::Macro(_)))
-            .cloned()
-            .collect();
-        self.staged.push(StagedModule {
-            id: mid,
-            source_id: sid,
-            display_prefix: String::new(),
-            is_builtin_lib: false,
-            is_spec_only: false,
-            companion_of: None,
-            text: String::new(),
-            tokens: Vec::new(),
-            alt_tokens: None,
-            header_uses,
-            header_macros,
-            preparsed_ast: Some(ast),
+        self.staged.push(StagedModule::from_preparsed(
+            ENTRY_MODULE,
+            sid,
+            String::new(),
+            ast,
+        ));
+        self.by_key.insert(ModuleKey::Entry, ENTRY_MODULE);
+        Ok(())
+    }
+
+    fn register_entry_sql(&mut self, path: &Path, src: &str, source_name: String) -> R<()> {
+        self.sources.push(SourceFile {
+            id: SourceId(0),
+            name: String::new(),
         });
-        self.by_key.insert(ModuleKey::Entry, mid);
+        let sql_sid = SourceId(self.sources.len() as u32);
+        self.sources.push(SourceFile {
+            id: sql_sid,
+            name: source_name,
+        });
+        let ast =
+            crate::sql::compile_sql_module(path, src, ENTRY_MODULE, sql_sid, &mut self.sources)?;
+        self.staged.push(StagedModule::from_preparsed(
+            ENTRY_MODULE,
+            sql_sid,
+            String::new(),
+            ast,
+        ));
+        self.by_key.insert(ModuleKey::Entry, ENTRY_MODULE);
         Ok(())
     }
 
@@ -375,7 +426,7 @@ impl ModuleLoader {
         Ok(mid)
     }
 
-    fn try_attach_companion_spec(
+    pub(crate) fn try_attach_companion_spec(
         &mut self,
         impl_mod_id: ModuleId,
         stem: &str,
@@ -448,7 +499,7 @@ impl ModuleLoader {
         Ok(())
     }
 
-    fn discover_from(&mut self, mod_id: ModuleId, cur_dir: Option<PathBuf>) -> R<()> {
+    pub(crate) fn discover_from(&mut self, mod_id: ModuleId, cur_dir: Option<PathBuf>) -> R<()> {
         let uses = self.staged[mod_id.0 as usize].header_uses.clone();
         let caller_is_spec = self.staged[mod_id.0 as usize].is_spec_only;
         for (u_idx, u) in uses.iter().enumerate() {
@@ -465,7 +516,7 @@ impl ModuleLoader {
         Ok(())
     }
 
-    fn resolve_use_target(
+    pub(crate) fn resolve_use_target(
         &mut self,
         path: &[String],
         cur_dir: Option<&Path>,
@@ -561,9 +612,9 @@ impl ModuleLoader {
         let last_seg = path.last().cloned().unwrap_or_default();
         let target_ext_file = format!("{last_seg}.hb");
         file_path.set_file_name(&target_ext_file);
+        let mut sql_file_path = file_path.clone();
+        sql_file_path.set_file_name(format!("{last_seg}.sql"));
 
-        // `use foo::spec` の場合、もし実体が `foo.spec.hb` であれば誤解決しない（ここは `foo/spec.hb`）。
-        // ただし `file_path` のファイル名自体が `.spec.hb` で終わる場合は通常モジュールからの `use` を拒否する。
         if target_ext_file.ends_with(".spec.hb") && !caller_is_spec {
             return Err(Error::new(
                 "通常の .hb モジュールから .spec.hb 仕様ファイルを use することはできません",
@@ -572,8 +623,12 @@ impl ModuleLoader {
             .with_sources(&self.sources));
         }
 
-        // `use foo::spec` と書いたときに `foo.spec.hb` が同ディレクトリにあるケースも明示エラー案内
-        if !caller_is_spec && path.len() >= 2 && last_seg == "spec" && !file_path.exists() {
+        if !caller_is_spec
+            && path.len() >= 2
+            && last_seg == "spec"
+            && !file_path.exists()
+            && !sql_file_path.exists()
+        {
             let mut dot_spec = base.to_path_buf();
             for seg in &path[..path.len() - 1] {
                 dot_spec.push(seg);
@@ -589,12 +644,29 @@ impl ModuleLoader {
             }
         }
 
-        let canonical = fs::canonicalize(&file_path).map_err(|_| {
+        let hb_exists = file_path.is_file();
+        let sql_exists = sql_file_path.is_file();
+        if hb_exists && sql_exists {
+            return Err(Error::new(format!(
+                "モジュール '{}' に対して .hb と .sql の両方が存在します",
+                path.join("::")
+            ))
+            .at(span)
+            .with_sources(&self.sources));
+        }
+        let chosen_path = if sql_exists && !hb_exists {
+            &sql_file_path
+        } else {
+            &file_path
+        };
+
+        let canonical = fs::canonicalize(chosen_path).map_err(|_| {
             Error::new(format!("モジュールが見つかりません: {}", path.join("::")))
                 .at(span)
                 .with_sources(&self.sources)
         })?;
         let canonical_fname = canonical.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let target_is_sql = canonical_fname.ends_with(".sql");
         let target_is_spec = canonical_fname.ends_with(".spec.hb");
         if target_is_spec && !caller_is_spec {
             return Err(Error::new(
@@ -645,199 +717,36 @@ impl ModuleLoader {
             id: sid,
             name: display_file,
         });
-        let (tokens, alt_tokens, header_uses, header_macros) =
-            self.lex_and_scan(&text, sid, mid)?;
-        self.staged.push(StagedModule {
-            id: mid,
-            source_id: sid,
-            display_prefix: short_name.clone(),
-            is_builtin_lib: false,
-            is_spec_only: target_is_spec,
-            companion_of: None,
-            text,
-            tokens,
-            alt_tokens,
-            header_uses,
-            header_macros,
-            preparsed_ast: None,
-        });
+        if target_is_sql {
+            let ast =
+                crate::sql::compile_sql_module(&canonical, &text, mid, sid, &mut self.sources)?;
+            self.staged.push(StagedModule::from_preparsed(
+                mid,
+                sid,
+                short_name.clone(),
+                ast,
+            ));
+        } else {
+            let (tokens, alt_tokens, header_uses, header_macros) =
+                self.lex_and_scan(&text, sid, mid)?;
+            self.staged.push(StagedModule {
+                id: mid,
+                source_id: sid,
+                display_prefix: short_name.clone(),
+                is_builtin_lib: false,
+                is_spec_only: target_is_spec,
+                companion_of: None,
+                text,
+                tokens,
+                alt_tokens,
+                header_uses,
+                header_macros,
+                preparsed_ast: None,
+            });
+        }
         self.by_key.insert(key, mid);
         let parent_dir = canonical.parent().map(Path::to_path_buf);
         let companion_stem = (!target_is_spec).then_some(short_name);
         Ok((mid, parent_dir, companion_stem))
     }
-
-    fn expand_all(mut self) -> R<LoadedBundle> {
-        let mut grammar = MacroGrammar::default();
-        for sm in &self.staged {
-            grammar
-                .module_prefixes
-                .insert(sm.id.0, sm.display_prefix.clone());
-            let mut entries = Vec::new();
-            if let Some(comp_id) = sm.companion_of {
-                let target_prefix = self.staged[comp_id.0 as usize].display_prefix.clone();
-                entries.push(MacroUseEntry {
-                    target_mod: comp_id.0,
-                    target_prefix,
-                    selection: Some(UseSelection::All),
-                    is_explicit: false,
-                });
-            }
-            for (u_idx, u) in sm.header_uses.iter().enumerate() {
-                if let Some(&target_id) = self.resolved_uses.get(&(sm.id, u_idx)) {
-                    let target_prefix = self.staged[target_id.0 as usize].display_prefix.clone();
-                    entries.push(MacroUseEntry {
-                        target_mod: target_id.0,
-                        target_prefix,
-                        selection: u.selection.clone(),
-                        is_explicit: true,
-                    });
-                }
-            }
-            grammar.module_uses.insert(sm.id.0, entries);
-            for item in &sm.header_macros {
-                match item {
-                    Item::Syntax(sd) => {
-                        grammar
-                            .add_syntax(
-                                sm.id.0,
-                                &sm.display_prefix,
-                                &sd.name,
-                                &sd.pattern_tokens,
-                                sd.span,
-                            )
-                            .map_err(|e| e.with_sources(&self.sources))?;
-                    }
-                    Item::Macro(md) => {
-                        grammar
-                            .add_macro(
-                                sm.id.0,
-                                &sm.display_prefix,
-                                &md.name,
-                                &md.pattern_tokens,
-                                md.target,
-                                &md.body_tokens,
-                                md.span,
-                            )
-                            .map_err(|e| e.with_sources(&self.sources))?;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        grammar
-            .validate_all()
-            .map_err(|e| e.with_sources(&self.sources))?;
-
-        let source_texts: HashMap<SourceId, &str> = self
-            .staged
-            .iter()
-            .map(|sm| (sm.source_id, sm.text.as_str()))
-            .collect();
-
-        let mut expanded_asts: Vec<Program> = Vec::with_capacity(self.staged.len());
-        for sm in &self.staged {
-            if let Some(pre) = &sm.preparsed_ast {
-                expanded_asts.push(pre.clone());
-                continue;
-            }
-            let env = MacroEnv {
-                grammar: &grammar,
-                sources: &source_texts,
-                depth: 0,
-                current_mod: sm.id.0,
-            };
-            let ast = match parse_tokens_with_macros(&sm.tokens, Some(&env)) {
-                Ok(prog) => prog,
-                Err(primary_err) => {
-                    if let Some(alt_toks) = &sm.alt_tokens
-                        && let Ok(prog) = parse_tokens_with_macros(alt_toks, Some(&env))
-                    {
-                        prog
-                    } else {
-                        return Err(primary_err.with_sources(&self.sources));
-                    }
-                }
-            };
-            expanded_asts.push(ast);
-        }
-
-        // `-> Decl` マクロが新たに `use` を生成した場合に備え、`ast.uses` との `resolved_uses` を再同期する
-        let mut modules = Vec::with_capacity(self.staged.len());
-        for (sm, ast) in self.staged.iter().zip(expanded_asts) {
-            modules.push(LoadedModule {
-                id: sm.id,
-                display_prefix: sm.display_prefix.clone(),
-                is_builtin_lib: sm.is_builtin_lib,
-                is_spec_only: sm.is_spec_only,
-                companion_of: sm.companion_of,
-                ast,
-            });
-        }
-        for module in &modules {
-            let mid = module.id;
-            let caller_is_spec = module.is_spec_only;
-            let uses = module.ast.uses.clone();
-            for (u_idx, u) in uses.iter().enumerate() {
-                if !self.resolved_uses.contains_key(&(mid, u_idx)) {
-                    let root_dir = self.root_dir.clone();
-                    let (target_id, dir, stem) = self.resolve_use_target(
-                        &u.path,
-                        root_dir.as_deref(),
-                        caller_is_spec,
-                        u.span,
-                    )?;
-                    self.resolved_uses.insert((mid, u_idx), target_id);
-                    if let Some(d) = dir {
-                        self.discover_from(target_id, Some(d.clone()))?;
-                        if let Some(st) = stem {
-                            self.try_attach_companion_spec(target_id, &st, &d)?;
-                        }
-                    }
-                }
-            }
-        }
-        // 追加発見されたモジュールがあれば同様に展開
-        while modules.len() < self.staged.len() {
-            let idx = modules.len();
-            let sm = &self.staged[idx];
-            let source_texts: HashMap<SourceId, &str> = self
-                .staged
-                .iter()
-                .map(|s| (s.source_id, s.text.as_str()))
-                .collect();
-            let env = MacroEnv {
-                grammar: &grammar,
-                sources: &source_texts,
-                depth: 0,
-                current_mod: sm.id.0,
-            };
-            let ast = parse_tokens_with_macros(&sm.tokens, Some(&env))
-                .map_err(|e| e.with_sources(&self.sources))?;
-            modules.push(LoadedModule {
-                id: sm.id,
-                display_prefix: sm.display_prefix.clone(),
-                is_builtin_lib: sm.is_builtin_lib,
-                is_spec_only: sm.is_spec_only,
-                companion_of: sm.companion_of,
-                ast,
-            });
-        }
-
-        Ok((
-            self.sources,
-            modules,
-            self.std_mod_id,
-            self.std_collections_mod_id,
-            self.resolved_uses,
-        ))
-    }
 }
-
-pub(crate) type LoadedBundle = (
-    Vec<SourceFile>,
-    Vec<LoadedModule>,
-    ModuleId,
-    ModuleId,
-    HashMap<(ModuleId, usize), ModuleId>,
-);
