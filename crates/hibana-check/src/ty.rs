@@ -372,3 +372,77 @@ pub fn apply_sym_subst_to_ty(ty: &Ty, substs: &[(SymVar, SymTerm)]) -> Ty {
 pub fn join_int_rep(a: IntRep, b: IntRep) -> IntRep {
     a.max(b)
 }
+
+impl<'a> crate::decl::GlobalCtx<'a> {
+    pub fn eval_refinement_pred(
+        &mut self,
+        expr: &hibana_hir::HirExpr,
+        syms: &std::collections::HashMap<hibana_hir::HirLocalId, SymTerm>,
+    ) -> hibana_span::R<SymTerm> {
+        use hibana_core::CmpOp;
+        use hibana_hir::{BinaryOp, BuiltinCall, HirExprKind, UnaryOp};
+        use std::rc::Rc;
+        match &expr.kind {
+            HirExprKind::Int(n) => Ok(SymTerm::Int(i128::from(*n))),
+            HirExprKind::Float(x) => Ok(SymTerm::float(*x)),
+            HirExprKind::Bool(b) => Ok(SymTerm::Bool(*b)),
+            HirExprKind::Str(s) => Ok(SymTerm::Str(s.as_str().into())),
+            HirExprKind::Local(id) => syms.get(id).cloned().ok_or_else(|| {
+                hibana_span::Error::new("細分化型の条件内で参照できない変数です")
+                    .at(expr.span)
+                    .with_sources(&self.hir.sources)
+            }),
+            HirExprKind::Unary { op, expr: inner } => {
+                let x = self.eval_refinement_pred(inner, syms)?;
+                match op {
+                    UnaryOp::Neg => Ok(SymTerm::neg(x)),
+                    UnaryOp::Not => Ok(SymTerm::not(x)),
+                }
+            }
+            HirExprKind::Binary { op, lhs, rhs } => {
+                let a = self.eval_refinement_pred(lhs, syms)?;
+                let b = self.eval_refinement_pred(rhs, syms)?;
+                match op {
+                    BinaryOp::Add => Ok(SymTerm::add(a, b)),
+                    BinaryOp::Sub => Ok(SymTerm::sub(a, b)),
+                    BinaryOp::Mul => Ok(SymTerm::mul(a, b)),
+                    BinaryOp::Eq => Ok(SymTerm::cmp(CmpOp::Eq, a, b)),
+                    BinaryOp::Ne => Ok(SymTerm::cmp(CmpOp::Ne, a, b)),
+                    BinaryOp::Lt => Ok(SymTerm::cmp(CmpOp::Lt, a, b)),
+                    BinaryOp::Le => Ok(SymTerm::cmp(CmpOp::Le, a, b)),
+                    BinaryOp::Gt => Ok(SymTerm::cmp(CmpOp::Gt, a, b)),
+                    BinaryOp::Ge => Ok(SymTerm::cmp(CmpOp::Ge, a, b)),
+                    BinaryOp::And => Ok(SymTerm::and(a, b)),
+                    BinaryOp::Or => Ok(SymTerm::or(a, b)),
+                    BinaryOp::Div | BinaryOp::Rem | BinaryOp::Pow => {
+                        self.err("細分化型の条件内では /・%・** は使えません", expr.span)
+                    }
+                }
+            }
+            HirExprKind::CallBuiltin {
+                builtin: BuiltinCall::Len,
+                args,
+            } if args.len() == 1 => {
+                let inner = self.eval_refinement_pred(&args[0], syms)?;
+                Ok(match inner {
+                    SymTerm::Str(s) => SymTerm::Int(s.chars().count() as i128),
+                    other => SymTerm::Len(Rc::new(other)),
+                })
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if method == "len" && args.is_empty() => {
+                let inner = self.eval_refinement_pred(receiver, syms)?;
+                Ok(SymTerm::Len(Rc::new(inner)))
+            }
+            HirExprKind::Field { base, field } => {
+                let inner = self.eval_refinement_pred(base, syms)?;
+                Ok(SymTerm::Field(Rc::new(inner), field.clone()))
+            }
+            _ => self.err("細分化型の条件に書けない式です", expr.span),
+        }
+    }
+}

@@ -62,6 +62,15 @@ impl LowerCtx {
                         let id = HirStructId(next_struct);
                         next_struct += 1;
                         self.struct_visibility.insert(id, (m.id, d.is_pub));
+                        if m.id == self.std_mod_id && d.name == "Pair" {
+                            self.pair_struct = Some(id);
+                        } else if m.is_builtin_lib && m.display_prefix == "collections" {
+                            if d.name == "Map" {
+                                self.map_struct = Some(id);
+                            } else if d.name == "Set" {
+                                self.set_struct = Some(id);
+                            }
+                        }
                         let fnames: Vec<String> = d.fields.iter().map(|(n, _)| n.clone()).collect();
                         self.struct_fields_meta
                             .insert(id, (d.name.clone(), d.is_tuple, fnames));
@@ -93,6 +102,11 @@ impl LowerCtx {
                             } else if d.name == "Result" {
                                 self.result_enum = Some(id);
                             }
+                        } else if m.is_builtin_lib
+                            && m.display_prefix == "json"
+                            && d.name == "JsonValue"
+                        {
+                            self.json_value_enum = Some(id);
                         }
                         exp.types.insert(
                             d.name.clone(),

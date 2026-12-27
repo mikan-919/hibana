@@ -5,6 +5,7 @@
 
 mod calls;
 mod engine;
+mod json_sym;
 mod lemma;
 mod nonlinear;
 mod ops;
@@ -279,7 +280,17 @@ fn is_lemma_candidate(cx: &GlobalCtx<'_>, f: &HirFn) -> bool {
     if cx.mod_prefixes.get(&f.module).is_some_and(|p| {
         matches!(
             p.as_str(),
-            "std" | "math" | "collections" | "crypto" | "url" | "http" | "fs" | "env" | "build"
+            "std"
+                | "math"
+                | "collections"
+                | "crypto"
+                | "url"
+                | "http"
+                | "json"
+                | "sql"
+                | "fs"
+                | "env"
+                | "build"
         )
     }) {
         return false;
@@ -407,6 +418,7 @@ fn prove_lemma_function(
         locals,
         facts,
         subst,
+        json_encoded: HashMap::new(),
     };
     let mut engine = SymEngine {
         g: cx,
@@ -479,6 +491,7 @@ fn prove_single_verify(
         locals,
         facts: init_facts,
         subst,
+        json_encoded: HashMap::new(),
     };
     let mut engine = SymEngine {
         g: cx,

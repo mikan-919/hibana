@@ -67,7 +67,17 @@ pub(crate) fn verify_lemma_dag_and_termination(g: &mut GlobalCtx<'_>) -> R<()> {
         if g.mod_prefixes.get(&hfn.module).is_some_and(|p| {
             matches!(
                 p.as_str(),
-                "std" | "math" | "collections" | "crypto" | "url" | "http" | "fs" | "env" | "build"
+                "std"
+                    | "math"
+                    | "collections"
+                    | "crypto"
+                    | "url"
+                    | "http"
+                    | "json"
+                    | "sql"
+                    | "fs"
+                    | "env"
+                    | "build"
             )
         }) {
             continue;

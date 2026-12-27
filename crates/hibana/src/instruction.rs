@@ -3,6 +3,7 @@
 //! `hibana` 単一バイナリだけあれば、事前学習コーパスを持たないどの LLM / エージェントでも
 //! CLI 上から `hibana instruction [topic...]` を叩いて文法・証明規則・ビルド手順を学び自走できる。
 
+use crate::instruction_json::TOPIC_JSON;
 use crate::instruction_lsp::TOPIC_LSP;
 use crate::instruction_sql::TOPIC_SQL;
 use hibana_span::{Error, R};
@@ -75,6 +76,7 @@ hibana build app.hb -t windows-x64         #    (-t: linux-x64 | windows-x64 | w
 - `hibana instruction effects` — `trait` と `capability` の分離、`with ... in` ハンドラ、`exit` 脱出、色なし非同期
 - `hibana instruction macros`  — `syntax` と `macro` による衛生構文拡張、`quote`、`.do()` 雛形マクロ
 - `hibana instruction stdlib`  — 組込関数・`std` / `std::math` / `std::env` / `std::fs` / `std::build` API 一覧と `test`
+- `hibana instruction json`    — 生成物ゼロの `std::json`（`encode<T>` / `decode<T>` 細分化型一括検証・物理アンボクシング・`verify` 往復証明）
 - `hibana instruction sql`     — 生成物ゼロの `.sql` 直接 `use`、`CHECK` 細分化型変換、`std::sql::SqlDb` (D1 / SQLite / モック)
 - `hibana instruction targets` — Linux ELF64 / Windows `.exe` / WASM (`--exports`) / JS `extern` FFI とビルドスクリプト
 - `hibana instruction all`     — 全トピックを一括表示
@@ -657,6 +659,11 @@ pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
         body: TOPIC_STDLIB,
     },
     InstructionTopic {
+        slug: "json",
+        summary: "生成物ゼロの std::json (encode<T> / decode<T> 細分化型一括検証・物理アンボクシング・verify 往復証明)",
+        body: TOPIC_JSON,
+    },
+    InstructionTopic {
         slug: "sql",
         summary: "生成物ゼロの .sql 直接 use、CHECK 細分化型変換、std::sql::SqlDb (D1 / SQLite / モック)",
         body: TOPIC_SQL,
@@ -711,6 +718,7 @@ pub fn render_instructions(args: &[String]) -> R<String> {
                     "effect" | "with" | "async" | "trait" | "traits" | "capability" => "effects",
                     "macro" => "macros",
                     "std" | "lib" | "test" | "testing" => "stdlib",
+                    "json" | "serde" | "codec" => "json",
                     "sql" | "db" | "sqlite" | "d1" => "sql",
                     "target" | "build" | "wasm" | "native" | "js" | "ffi" | "extern" => "targets",
                     "lsp" | "ide" | "editor" | "zed" => "lsp",

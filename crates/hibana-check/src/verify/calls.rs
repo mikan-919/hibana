@@ -259,6 +259,12 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 }
                 Ok(out)
             }
+            BuiltinCall::JsonToValue(target_hty) => {
+                self.eval_json_to_value_builtin(target_hty, &args[0], st, span)
+            }
+            BuiltinCall::JsonFromValue(target_hty) => {
+                self.eval_json_from_value_builtin(target_hty, &args[0], st, span)
+            }
             BuiltinCall::Panic => {
                 let evals = self.eval_expr(&args[0], st, Some(&Ty::Str))?;
                 for eo in evals {
@@ -399,6 +405,12 @@ impl<'g, 'a> SymEngine<'g, 'a> {
             }
         }
 
+        if let Some(json_outs) =
+            self.try_eval_std_json_fn(hfn, explicit_targs, args, st.clone(), expected, span)?
+        {
+            return Ok(json_outs);
+        }
+
         let mut base_subst = SubstEnv::default();
         if !explicit_targs.is_empty() {
             for (tp, ta) in hfn.type_params.iter().zip(explicit_targs) {
@@ -464,6 +476,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 locals: callee_locals,
                 facts: pst.facts.clone(),
                 subst: call_subst,
+                json_encoded: pst.json_encoded.clone(),
             };
             self.inline_depth += 1;
             let callee_outs = self.exec_block(&hfn.body, vec![callee_st]);
@@ -475,6 +488,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                     SymOutcome::Value(cst, _, rval) | SymOutcome::Return(cst, _, rval) => {
                         let mut caller_st = pst.clone();
                         caller_st.facts = cst.facts;
+                        caller_st.json_encoded = cst.json_encoded;
                         match &rval {
                             SymVal::Int(rt) => {
                                 caller_st.facts.push(SymTerm::cmp(
@@ -701,6 +715,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                         locals: callee_locals,
                         facts: pst.facts.clone(),
                         subst: imp_subst.clone(),
+                        json_encoded: pst.json_encoded.clone(),
                     };
                     self.inline_depth += 1;
                     let mouts = self.exec_block(&m.body, vec![mst]);
@@ -709,6 +724,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                         if let SymOutcome::Value(cst, _, mv) | SymOutcome::Return(cst, _, mv) = mo {
                             let mut caller_st = pst.clone();
                             caller_st.facts = cst.facts;
+                            caller_st.json_encoded = cst.json_encoded;
                             out.push(SymOutcome::Value(caller_st, ret_ty.clone(), mv));
                         }
                     }

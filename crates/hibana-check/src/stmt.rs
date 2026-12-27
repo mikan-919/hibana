@@ -522,6 +522,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let saved_mono_default = self.g.mono_default_methods.clone();
         let saved_extern_map = self.g.extern_map.clone();
         let saved_coerce = self.g.coerce_helpers.clone();
+        let saved_json_enc = self.g.json_encoders.clone();
+        let saved_json_dec = self.g.json_decoders.clone();
 
         let out = self.check_expr(expr, None).map(|c| c.ty).ok();
 
@@ -546,6 +548,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         self.g.mono_default_methods = saved_mono_default;
         self.g.extern_map = saved_extern_map;
         self.g.coerce_helpers = saved_coerce;
+        self.g.json_encoders = saved_json_enc;
+        self.g.json_decoders = saved_json_dec;
 
         out.or_else(|| {
             if let HirExprKind::Index { base, .. } = &expr.kind
