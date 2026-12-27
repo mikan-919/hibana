@@ -1,6 +1,7 @@
 //! ソース位置・ファイル情報・診断エラー。
 
 use std::fmt;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
 /// ソースファイルの識別子（0 はエントリモジュール）。
@@ -58,9 +59,9 @@ impl Span {
     }
 }
 
-/// コンパイル時または実行時の位置付きエラー。
+/// エラー詳細本体（`Result<T, Error>` のスタックフレーム肥大化を防ぐため `Error` から Box 保持）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error {
+pub struct ErrorInner {
     pub msg: String,
     pub span: Option<Span>,
     pub file_name: Option<Box<str>>,
@@ -68,37 +69,55 @@ pub struct Error {
     pub help: Option<Box<str>>,
 }
 
+/// コンパイル時または実行時の位置付きエラー（1 ポインタ幅 8 byte）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(Box<ErrorInner>);
+
 pub type R<T> = Result<T, Error>;
+
+impl Deref for Error {
+    type Target = ErrorInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Error {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 impl Error {
     pub fn new(msg: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ErrorInner {
             msg: msg.into(),
             span: None,
             file_name: None,
             source_path: None,
             help: None,
-        }
+        }))
     }
 
     /// 位置がまだ無ければ付ける。内側の式の位置を優先する。
     pub fn at(mut self, span: Span) -> Self {
-        if self.span.is_none() && span.start.line > 0 {
-            self.span = Some(span);
+        if self.0.span.is_none() && span.start.line > 0 {
+            self.0.span = Some(span);
         }
         self
     }
 
     /// ソースファイル一覧からエラー発生ファイル名と実パスを解決する。
     pub fn with_sources(mut self, sources: &[SourceFile]) -> Self {
-        if let Some(sp) = self.span
+        if let Some(sp) = self.0.span
             && let Some(sf) = sources.iter().find(|f| f.id == sp.source)
         {
-            if self.file_name.is_none() && !sf.name.is_empty() {
-                self.file_name = Some(sf.name.clone().into_boxed_str());
+            if self.0.file_name.is_none() && !sf.name.is_empty() {
+                self.0.file_name = Some(sf.name.clone().into_boxed_str());
             }
-            if self.source_path.is_none() {
-                self.source_path = sf.path.clone();
+            if self.0.source_path.is_none() {
+                self.0.source_path = sf.path.clone();
             }
         }
         self
@@ -106,20 +125,20 @@ impl Error {
 
     /// 直し方の提案を付ける。
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
-        if self.help.is_none() {
-            self.help = Some(help.into().into_boxed_str());
+        if self.0.help.is_none() {
+            self.0.help = Some(help.into().into_boxed_str());
         }
         self
     }
 
     /// 行番号（および別モジュールの場合はファイル名）付きの文字列表現を返す。
     pub fn render(&self) -> String {
-        match (&self.file_name, self.span) {
+        match (&self.0.file_name, self.0.span) {
             (Some(fname), Some(s)) if s.start.line > 0 && s.source.0 > 0 => {
-                format!("{fname}: 行 {}: {}", s.start.line, self.msg)
+                format!("{fname}: 行 {}: {}", s.start.line, self.0.msg)
             }
-            (_, Some(s)) if s.start.line > 0 => format!("行 {}: {}", s.start.line, self.msg),
-            _ => self.msg.clone(),
+            (_, Some(s)) if s.start.line > 0 => format!("行 {}: {}", s.start.line, self.0.msg),
+            _ => self.0.msg.clone(),
         }
     }
 }

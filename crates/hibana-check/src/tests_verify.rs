@@ -13,8 +13,8 @@ fn check_ok(src: &str) -> Program {
 
 fn check_err(src: &str) -> String {
     match load_and_lower(src, None) {
-        Ok(hir) => check_and_lower(&hir).unwrap_err().msg,
-        Err(e) => e.msg,
+        Ok(hir) => check_and_lower(&hir).unwrap_err().msg.clone(),
+        Err(e) => e.msg.clone(),
     }
 }
 

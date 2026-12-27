@@ -11,7 +11,7 @@ fn check_ok(src: &str) -> Program {
 
 fn check_err(src: &str) -> String {
     let hir = load_and_lower(src, None).expect("HIR lower failed");
-    check_and_lower(&hir).unwrap_err().msg
+    check_and_lower(&hir).unwrap_err().msg.clone()
 }
 
 fn collect_handle_ops_block(b: &Block, out: &mut Vec<String>) {
