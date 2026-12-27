@@ -119,6 +119,7 @@ impl ModuleLoader {
                 display_prefix: sm.display_prefix.clone(),
                 is_builtin_lib: sm.is_builtin_lib,
                 is_spec_only: sm.is_spec_only,
+                is_sql_module: sm.is_sql_module,
                 companion_of: sm.companion_of,
                 ast,
             });
@@ -171,6 +172,7 @@ impl ModuleLoader {
                 display_prefix: sm.display_prefix.clone(),
                 is_builtin_lib: sm.is_builtin_lib,
                 is_spec_only: sm.is_spec_only,
+                is_sql_module: sm.is_sql_module,
                 companion_of: sm.companion_of,
                 ast,
             });

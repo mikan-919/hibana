@@ -21,6 +21,7 @@ use std::collections::HashMap;
 pub(crate) fn build_sql_module_program(
     catalog: &SchemaCatalog,
     queries: &[AnalyzedQuery],
+    has_own_ddl: bool,
     ctx: SyntaxContext,
     module_span: Span,
 ) -> R<Program> {
@@ -52,7 +53,7 @@ pub(crate) fn build_sql_module_program(
         emit_row_struct_and_impls(&mut items, &tbl.struct_name, fields, ctx, tbl.span);
     }
 
-    if !catalog.ddl_stmts.is_empty() {
+    if has_own_ddl && !catalog.ddl_stmts.is_empty() {
         items.push(Item::Fn(build_schema_stmts_fn(
             &catalog.ddl_stmts,
             ctx,

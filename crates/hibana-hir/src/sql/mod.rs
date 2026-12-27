@@ -84,10 +84,12 @@ pub(crate) fn compile_sql_module(
 
     // 2. 対象 `.sql` ファイル自身の内部に含まれる DDL を再生しつつ、クエリ文を収集
     let mut query_stmts = Vec::new();
+    let mut has_own_ddl = false;
     for stmt in &main_stmts {
         match stmt {
             SqlStmt::Query(q) => query_stmts.push(q),
             ddl => {
+                has_own_ddl = true;
                 catalog
                     .replay_ddl(ddl)
                     .map_err(|e| e.with_sources(sources))?;
@@ -119,7 +121,7 @@ pub(crate) fn compile_sql_module(
             offset: 0,
         },
     };
-    build_sql_module_program(&catalog, &analyzed_queries, ctx, mod_span)
+    build_sql_module_program(&catalog, &analyzed_queries, has_own_ddl, ctx, mod_span)
         .map_err(|e| e.with_sources(sources))
 }
 

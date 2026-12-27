@@ -20,6 +20,7 @@ pub(crate) struct LoadedModule {
     pub display_prefix: String,
     pub is_builtin_lib: bool,
     pub is_spec_only: bool,
+    pub is_sql_module: bool,
     pub companion_of: Option<ModuleId>,
     pub ast: Program,
 }
@@ -30,6 +31,7 @@ pub(crate) struct StagedModule {
     pub(crate) display_prefix: String,
     pub(crate) is_builtin_lib: bool,
     pub(crate) is_spec_only: bool,
+    pub(crate) is_sql_module: bool,
     pub(crate) companion_of: Option<ModuleId>,
     pub(crate) text: String,
     pub(crate) tokens: Vec<Token>,
@@ -44,6 +46,7 @@ impl StagedModule {
         id: ModuleId,
         source_id: SourceId,
         display_prefix: String,
+        is_sql_module: bool,
         ast: Program,
     ) -> Self {
         let header_uses = ast.uses.clone();
@@ -59,6 +62,7 @@ impl StagedModule {
             display_prefix,
             is_builtin_lib: false,
             is_spec_only: false,
+            is_sql_module,
             companion_of: None,
             text: String::new(),
             tokens: Vec::new(),
@@ -315,6 +319,7 @@ impl ModuleLoader {
             display_prefix: String::new(),
             is_builtin_lib,
             is_spec_only,
+            is_sql_module: false,
             companion_of: None,
             text: src.to_string(),
             tokens,
@@ -337,6 +342,7 @@ impl ModuleLoader {
             ENTRY_MODULE,
             sid,
             String::new(),
+            false,
             ast,
         ));
         self.by_key.insert(ModuleKey::Entry, ENTRY_MODULE);
@@ -359,6 +365,7 @@ impl ModuleLoader {
             ENTRY_MODULE,
             sql_sid,
             String::new(),
+            true,
             ast,
         ));
         self.by_key.insert(ModuleKey::Entry, ENTRY_MODULE);
@@ -414,6 +421,7 @@ impl ModuleLoader {
             display_prefix: prefix.into(),
             is_builtin_lib: true,
             is_spec_only: false,
+            is_sql_module: false,
             companion_of: None,
             text: src.to_string(),
             tokens,
@@ -484,6 +492,7 @@ impl ModuleLoader {
             display_prefix: format!("{stem}$spec"),
             is_builtin_lib: false,
             is_spec_only: true,
+            is_sql_module: false,
             companion_of: Some(impl_mod_id),
             text: text.to_string(),
             tokens,
@@ -724,6 +733,7 @@ impl ModuleLoader {
                 mid,
                 sid,
                 short_name.clone(),
+                true,
                 ast,
             ));
         } else {
@@ -735,6 +745,7 @@ impl ModuleLoader {
                 display_prefix: short_name.clone(),
                 is_builtin_lib: false,
                 is_spec_only: target_is_spec,
+                is_sql_module: false,
                 companion_of: None,
                 text,
                 tokens,
