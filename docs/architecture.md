@@ -160,8 +160,8 @@ Phase 4 において外部 C++ 依存であった `libz3` を完全撤去し、�
 
 - **`hibana-span`**: ソース位置 `Span`・正規化パス付き `SourceFile` と 8 バイト `Box<ErrorInner>` 日本語診断 `Error`
 - **`hibana-syntax`**: 字句解析（`lexer.rs`）、構文木（`ast.rs`）、`///` / `quote { /// }` docstring 抽出とマクロ展開トレース（`doc.rs`）、再帰下降パーサ（`parser/`）、衛生構文拡張マクロ器（`macro_*.rs`）、フォーマッタ（`fmt.rs`）
-- **`hibana-hir`**: HIR 定義（`lib.rs`）、インメモリ `FileOverlays`（`vfs.rs`）、ゼロコード生成 `.sql` ローダ・DDL 細分化型変換（`sql/`）、組込 `std` ローダ（`stdlib.rs`, `loader*.rs`）、マルチファイル解決・衛生名前解決・脱糖（`lower/`）
-- **`hibana-check`**: 純 Rust ソルバ（`solver/`, `smt.rs`）、128-bit 証明キャッシュ（`cache.rs`）、型・単相化・トレイト・効果・細分化・パターン網羅性（`ty.rs`, `decl.rs`, `traits.rs`, `effects.rs`, `refine.rs`, `mono.rs`, `stmt.rs`, `expr.rs`, `call.rs`, `builtin*.rs`, `closure.rs`, `pattern*.rs`）、形式検証・具体反例生成（`verify/`）、非致命的 IDE/LSP 解析・候補値ドメイン推論（`ide*.rs`）
+- **`hibana-hir`**: HIR 定義（`lib.rs`）、インメモリ `FileOverlays`（`vfs.rs`）、ゼロコード生成 `.sql` ローダ・DDL 細分化型変換（`sql/`）、組込 `std` / `std::json` / `std::sql` ローダ（`stdlib*.rs`, `loader*.rs`）、マルチファイル解決・衛生名前解決・脱糖（`lower/`）
+- **`hibana-check`**: 純 Rust ソルバ（`solver/`, `smt.rs`）、128-bit 証明キャッシュ（`cache.rs`）、型・単相化・トレイト・効果・細分化・パターン網羅性（`ty.rs`, `decl.rs`, `traits.rs`, `effects.rs`, `refine.rs`, `mono.rs`, `stmt.rs`, `expr.rs`, `call.rs`, `builtin*.rs`, `closure.rs`, `pattern*.rs`）、生成物ゼロの `std::json` 細分化検証コーデック合成（`json_*.rs`）、形式検証・具体反例生成（`verify/`）、非致命的 IDE/LSP 解析・候補値ドメイン推論（`ide*.rs`）
 - **`hibana-core`**: 唯一の意味論の正本 `Program` / `PhysicalRep` / `OverflowMode`、1-Walk Quick Optimizer（`opt.rs`, `opt_cand.rs`, `opt_util.rs`）、IR 自己検算器（`validate.rs`）
 - **`hibana-eval`**: Core IR 直接評価器＆ホスト効果ディスパッチ（`lib.rs`, `expr.rs`, `ops.rs`, `value.rs`, `host.rs`）
 - **`hibana-js`**: Core IR -> JS ESM コード生成器（`lib.rs`, `async_plan.rs`, `expr.rs`, `runtime.rs`）

@@ -4,6 +4,7 @@
 
 pub mod build_host;
 pub mod instruction;
+mod instruction_json;
 mod instruction_lsp;
 mod instruction_sql;
 pub mod lsp;
