@@ -1,6 +1,7 @@
 //! ソース位置・ファイル情報・診断エラー。
 
 use std::fmt;
+use std::path::PathBuf;
 
 /// ソースファイルの識別子（0 はエントリモジュール）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -11,6 +12,7 @@ pub struct SourceId(pub u32);
 pub struct SourceFile {
     pub id: SourceId,
     pub name: String,
+    pub path: Option<PathBuf>,
 }
 
 /// ソース上の位置。行と列は 1 から数える。
@@ -62,6 +64,7 @@ pub struct Error {
     pub msg: String,
     pub span: Option<Span>,
     pub file_name: Option<Box<str>>,
+    pub source_path: Option<PathBuf>,
     pub help: Option<Box<str>>,
 }
 
@@ -73,6 +76,7 @@ impl Error {
             msg: msg.into(),
             span: None,
             file_name: None,
+            source_path: None,
             help: None,
         }
     }
@@ -85,14 +89,17 @@ impl Error {
         self
     }
 
-    /// ソースファイル一覧からエラー発生ファイル名を解決する。
+    /// ソースファイル一覧からエラー発生ファイル名と実パスを解決する。
     pub fn with_sources(mut self, sources: &[SourceFile]) -> Self {
-        if self.file_name.is_none()
-            && let Some(sp) = self.span
+        if let Some(sp) = self.span
             && let Some(sf) = sources.iter().find(|f| f.id == sp.source)
-            && !sf.name.is_empty()
         {
-            self.file_name = Some(sf.name.clone().into_boxed_str());
+            if self.file_name.is_none() && !sf.name.is_empty() {
+                self.file_name = Some(sf.name.clone().into_boxed_str());
+            }
+            if self.source_path.is_none() {
+                self.source_path = sf.path.clone();
+            }
         }
         self
     }

@@ -116,6 +116,7 @@ impl ModuleLoader {
         for (sm, ast) in self.staged.iter().zip(expanded_asts) {
             modules.push(LoadedModule {
                 id: sm.id,
+                source_id: sm.source_id,
                 display_prefix: sm.display_prefix.clone(),
                 is_builtin_lib: sm.is_builtin_lib,
                 is_spec_only: sm.is_spec_only,
@@ -169,6 +170,7 @@ impl ModuleLoader {
             };
             modules.push(LoadedModule {
                 id: sm.id,
+                source_id: sm.source_id,
                 display_prefix: sm.display_prefix.clone(),
                 is_builtin_lib: sm.is_builtin_lib,
                 is_spec_only: sm.is_spec_only,
