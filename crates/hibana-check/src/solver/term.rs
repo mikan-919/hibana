@@ -14,6 +14,7 @@ pub enum SymTerm {
     /// IEEE 754 `f64` のビット列を保持する浮動小数点定数（`Eq`/`Hash` のため `u64` ビット表現）。
     FloatBits(u64),
     Bool(bool),
+    Str(Rc<str>),
     Var(SymVar),
     /// `float` ソートを持つ記号変数（有理数ソルバで実数線形制約として検証）。
     FloatVar(SymVar),
@@ -146,6 +147,17 @@ impl SymTerm {
                 };
                 return SymTerm::Bool(r);
             }
+            (op, SymTerm::Str(x), SymTerm::Str(y)) => {
+                let r = match op {
+                    CmpOp::Eq => x == y,
+                    CmpOp::Ne => x != y,
+                    CmpOp::Lt => x < y,
+                    CmpOp::Le => x <= y,
+                    CmpOp::Gt => x > y,
+                    CmpOp::Ge => x >= y,
+                };
+                return SymTerm::Bool(r);
+            }
             (CmpOp::Eq | CmpOp::Le | CmpOp::Ge, _, _) if a == b => return SymTerm::Bool(true),
             (CmpOp::Ne | CmpOp::Lt | CmpOp::Gt, _, _) if a == b => return SymTerm::Bool(false),
             _ => {}
@@ -184,10 +196,14 @@ impl SymTerm {
             SymTerm::Int(_)
             | SymTerm::FloatBits(_)
             | SymTerm::Bool(_)
+            | SymTerm::Str(_)
             | SymTerm::Var(_)
             | SymTerm::FloatVar(_)
             | SymTerm::Opaque(_) => self.clone(),
-            SymTerm::Len(x) => SymTerm::Len(Rc::new(x.subst(target, replacement))),
+            SymTerm::Len(x) => match x.subst(target, replacement) {
+                SymTerm::Str(s) => SymTerm::Int(s.chars().count() as i128),
+                other => SymTerm::Len(Rc::new(other)),
+            },
             SymTerm::Field(x, f) => {
                 SymTerm::Field(Rc::new(x.subst(target, replacement)), f.clone())
             }
@@ -247,11 +263,16 @@ impl SymTerm {
             SymTerm::Int(_)
             | SymTerm::FloatBits(_)
             | SymTerm::Bool(_)
+            | SymTerm::Str(_)
             | SymTerm::Var(_)
             | SymTerm::FloatVar(_)
             | SymTerm::Opaque(_) => {}
         }
     }
+}
+
+pub(crate) fn is_str_term(t: &SymTerm) -> bool {
+    matches!(t, SymTerm::Str(_))
 }
 
 pub(crate) fn is_real_term(t: &SymTerm) -> bool {

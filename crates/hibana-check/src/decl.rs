@@ -500,6 +500,7 @@ impl<'a> GlobalCtx<'a> {
             HirExprKind::Int(n) => Ok(SymTerm::Int(i128::from(*n))),
             HirExprKind::Float(x) => Ok(SymTerm::float(*x)),
             HirExprKind::Bool(b) => Ok(SymTerm::Bool(*b)),
+            HirExprKind::Str(s) => Ok(SymTerm::Str(s.as_str().into())),
             HirExprKind::Local(id) => syms.get(id).cloned().ok_or_else(|| {
                 Error::new("細分化型の条件内で参照できない変数です")
                     .at(expr.span)
@@ -537,7 +538,10 @@ impl<'a> GlobalCtx<'a> {
                 args,
             } if args.len() == 1 => {
                 let inner = self.eval_refinement_pred(&args[0], syms)?;
-                Ok(SymTerm::Len(Rc::new(inner)))
+                Ok(match inner {
+                    SymTerm::Str(s) => SymTerm::Int(s.chars().count() as i128),
+                    other => SymTerm::Len(Rc::new(other)),
+                })
             }
             HirExprKind::MethodCall {
                 receiver,

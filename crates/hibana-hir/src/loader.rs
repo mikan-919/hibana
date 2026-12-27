@@ -4,6 +4,7 @@ use crate::stdlib::{STD_BUILD_SOURCE, STD_ENV_SOURCE, STD_FS_SOURCE, STD_MATH_SO
 use crate::stdlib_collections::STD_COLLECTIONS_SOURCE;
 use crate::stdlib_crypto::STD_CRYPTO_SOURCE;
 use crate::stdlib_http::STD_HTTP_SOURCE;
+use crate::stdlib_sql::STD_SQL_SOURCE;
 use crate::stdlib_url::STD_URL_SOURCE;
 use crate::{ENTRY_MODULE, HirProgram, ModuleId};
 use hibana_span::{Error, R, SourceFile, SourceId, Span};
@@ -51,6 +52,7 @@ enum ModuleKey {
     StdCrypto,
     StdUrl,
     StdHttp,
+    StdSql,
     File(PathBuf),
 }
 
@@ -532,6 +534,14 @@ impl ModuleLoader {
             }
             let mid =
                 self.push_builtin("std/http.hb", "http", STD_HTTP_SOURCE, ModuleKey::StdHttp)?;
+            self.discover_from(mid, None)?;
+            return Ok((mid, None, None));
+        }
+        if path.len() == 2 && path[0] == "std" && path[1] == "sql" {
+            if let Some(&mid) = self.by_key.get(&ModuleKey::StdSql) {
+                return Ok((mid, None, None));
+            }
+            let mid = self.push_builtin("std/sql.hb", "sql", STD_SQL_SOURCE, ModuleKey::StdSql)?;
             self.discover_from(mid, None)?;
             return Ok((mid, None, None));
         }
