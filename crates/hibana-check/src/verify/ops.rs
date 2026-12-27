@@ -425,7 +425,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 let res = match op {
                     BinaryOp::Add => SymTerm::add(la, rb),
                     BinaryOp::Sub => SymTerm::sub(la, rb),
-                    BinaryOp::Mul => SymTerm::mul(la, rb),
+                    BinaryOp::Mul => self.symbolic_int_mul(&mut pst.facts, la, rb),
                     BinaryOp::Div => self.symbolic_int_div(&mut pst.facts, la, rb),
                     BinaryOp::Rem => self.symbolic_int_rem(&mut pst.facts, la, rb),
                     BinaryOp::Pow => match (&la, &rb) {
@@ -468,13 +468,23 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 if self
                     .g
                     .prover
-                    .prove(facts, &SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), a))
+                    .prove(facts, &SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), a.clone()))
                 {
                     facts.push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), r.clone()));
                     facts.push(SymTerm::cmp(CmpOp::Lt, r, SymTerm::Int(*k)));
                 } else {
                     facts.push(SymTerm::cmp(CmpOp::Gt, r.clone(), SymTerm::Int(-*k)));
-                    facts.push(SymTerm::cmp(CmpOp::Lt, r, SymTerm::Int(*k)));
+                    facts.push(SymTerm::cmp(CmpOp::Lt, r.clone(), SymTerm::Int(*k)));
+                    facts.push(SymTerm::or(
+                        SymTerm::and(
+                            SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), a.clone()),
+                            SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), r.clone()),
+                        ),
+                        SymTerm::and(
+                            SymTerm::cmp(CmpOp::Le, a, SymTerm::Int(0)),
+                            SymTerm::cmp(CmpOp::Le, r, SymTerm::Int(0)),
+                        ),
+                    ));
                 }
                 return q;
             }
@@ -498,13 +508,23 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 if self
                     .g
                     .prover
-                    .prove(facts, &SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), a))
+                    .prove(facts, &SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), a.clone()))
                 {
                     facts.push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), r.clone()));
                     facts.push(SymTerm::cmp(CmpOp::Lt, r.clone(), SymTerm::Int(*k)));
                 } else {
                     facts.push(SymTerm::cmp(CmpOp::Gt, r.clone(), SymTerm::Int(-*k)));
                     facts.push(SymTerm::cmp(CmpOp::Lt, r.clone(), SymTerm::Int(*k)));
+                    facts.push(SymTerm::or(
+                        SymTerm::and(
+                            SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), a.clone()),
+                            SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), r.clone()),
+                        ),
+                        SymTerm::and(
+                            SymTerm::cmp(CmpOp::Le, a, SymTerm::Int(0)),
+                            SymTerm::cmp(CmpOp::Le, r.clone(), SymTerm::Int(0)),
+                        ),
+                    ));
                 }
                 return r;
             }

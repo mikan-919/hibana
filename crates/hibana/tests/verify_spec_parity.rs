@@ -1,4 +1,4 @@
-//! Hibana v0.6.0 `verify` 構文・`.spec.hb` 自動ペアリング・純 Rust シンボリック証明・反例生成・空虚前提/循環補題拒否・4 バックエンド完全ゼロコスト消去 統合テストスイート。
+//! Hibana v0.5.1 `verify` 構文・`.spec.hb` 自動ペアリング・純 Rust シンボリック証明・反例生成・空虚前提/循環補題拒否・4 バックエンド完全ゼロコスト消去 統合テストスイート。
 
 mod common;
 
@@ -557,4 +557,83 @@ fn cli_hibana_verify_strict_and_fmt_idempotency_work() {
 
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&no_verify_dir);
+}
+
+#[test]
+fn nonlinear_mccormick_fee_split_and_spurious_counterexample_guard() {
+    // 1. Bounded nonlinear fee split (`price * fee_bps / 10000`) proves automatically via McCormick envelope
+    let ok_src = r#"
+use std -> { assert }
+
+pub struct Wallet {
+    buyer: int,
+    seller: int,
+    platform: int,
+}
+
+pub fn settle(w: Wallet, price: int, fee_bps: int) -> Wallet with {} {
+    if price <= 0 || w.buyer < price {
+        w
+    } else {
+        let fee = price * fee_bps / 10000
+        let payout = price - fee
+        Wallet {
+            buyer: w.buyer - price,
+            seller: w.seller + payout,
+            platform: w.platform + fee,
+        }
+    }
+}
+
+verify 'nonlinear bps fee split conserves yen and stays non-negative' (
+    wallet: Wallet,
+    price: int,
+    fee_bps: int[b -> 0 <= b && b <= 1000]
+) {
+    assume(wallet.buyer >= 0 && wallet.seller >= 0 && wallet.platform >= 0)
+    let after = settle(wallet, price, fee_bps)
+    assert(after.buyer >= 0 && after.seller >= 0 && after.platform >= 0)
+    assert(after.buyer + after.seller + after.platform ==
+        wallet.buyer + wallet.seller + wallet.platform)
+}
+
+fn main() {}
+"#;
+    hibana::check_source_with_dir(ok_src, None).expect("prove nonlinear bps fee split");
+
+    // 2. False nonlinear claim (`x * y >= 0` for arbitrary ints) finds a genuine concrete counterexample
+    let bad_mul = r#"
+use std -> { assert }
+
+verify 'false product sign' (x: int, y: int) {
+    assert(x * y >= 0)
+}
+"#;
+    let err_bad = hibana::check_source_with_dir(bad_mul, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_bad.contains("証明失敗") && err_bad.contains("反例"),
+        "expected confirmed counterexample, got: {err_bad}"
+    );
+
+    // 3. True cubic theorem exceeding linear McCormick bounds reports `証明不能` without printing a fake `反例`
+    let unprovable_cubic = r#"
+use std -> { assert }
+
+verify 'fermat cubic' (
+    x: int[a -> a >= 1],
+    y: int[b -> b >= 1],
+    z: int[c -> c >= 1]
+) {
+    assert(x * x * x + y * y * y != z * z * z)
+}
+"#;
+    let err_cubic = hibana::check_source_with_dir(unprovable_cubic, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_cubic.contains("証明不能") && !err_cubic.contains("反例"),
+        "must not emit spurious counterexample on unprovable cubic theorem, got: {err_cubic}"
+    );
 }

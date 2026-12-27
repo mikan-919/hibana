@@ -1,9 +1,7 @@
 //! パス感度付きシンボリック実行エンジン（純粋関数の境界深さ付きインライン展開・SSA 局所状態・分岐分解・ADT/Vec 性質・反例診断）。
 
 use super::lemma::LemmaSummary;
-use super::sym_val::{
-    ParamModelSpec, StrSym, SymVal, VecBase, VecOp, VecSym, render_counterexample_val,
-};
+use super::sym_val::{ParamModelSpec, StrSym, SymVal, VecBase, VecOp, VecSym};
 use crate::decl::GlobalCtx;
 use crate::smt::{SymTerm, SymVar};
 use crate::ty::{SubstEnv, Ty};
@@ -693,37 +691,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
         goal_desc: &str,
         span: Span,
     ) -> Error {
-        let model = self
-            .g
-            .prover
-            .find_counterexample_model(facts, goal, self.root_model_vars);
-        let line = span.start.line;
-        let msg = if self.root_params.is_empty() {
-            format!(
-                "証明失敗 ['{}']: 行 {} の {} が偽になります",
-                self.verify_name, line, goal_desc
-            )
-        } else {
-            let bindings: Vec<String> = self
-                .root_params
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{} = {}",
-                        p.name,
-                        render_counterexample_val(self.g, &p.val, &model, facts)
-                    )
-                })
-                .collect();
-            format!(
-                "証明失敗 ['{}']: 反例 {} のとき行 {} の {} が偽になります",
-                self.verify_name,
-                bindings.join(", "),
-                line,
-                goal_desc
-            )
-        };
-        Error::new(msg).at(span).with_sources(&self.g.hir.sources)
+        self.build_counterexample_or_unknown_error(facts, goal, goal_desc, span)
     }
 
     pub(crate) fn as_int_term(&mut self, v: &SymVal) -> SymTerm {

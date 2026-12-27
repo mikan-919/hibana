@@ -6,6 +6,7 @@
 mod calls;
 mod engine;
 mod lemma;
+mod nonlinear;
 mod ops;
 mod sym_val;
 
