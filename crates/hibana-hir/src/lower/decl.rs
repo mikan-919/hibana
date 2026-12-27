@@ -5,13 +5,13 @@ use crate::loader::LoadedModule;
 use crate::{
     AssocOwner, BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT,
     BUILTIN_STDERR_TRAIT, BinaryOp, BuiltinCall, ENTRY_MODULE, HirBlock, HirEffectParam, HirEnum,
-    HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirImpl, HirImplMethod, HirModuleInfo,
-    HirParam, HirProgram, HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType,
-    HirTypeAlias, HirTypeKind, HirTypeParam, HirVariant,
+    HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirModuleInfo, HirParam, HirProgram,
+    HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType, HirTypeAlias, HirTypeKind,
+    HirTypeParam, HirVariant,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
-use hibana_syntax::{GenericKind, GenericParam, ImplDecl, Item, TraitBound};
+use hibana_syntax::{GenericKind, GenericParam, Item, TraitBound};
 use std::collections::HashSet;
 
 impl LowerCtx {
