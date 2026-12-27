@@ -151,7 +151,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut snap_stmts = Vec::new();
         let mut sym_to_local: HashMap<SymVar, (LocalId, PhysicalRep)> = HashMap::new();
         for entry in self.locals.values() {
-            if let SymTerm::Var(sv) = entry.sym {
+            if let SymTerm::Var(sv) | SymTerm::FloatVar(sv) = entry.sym {
                 if entry.mutable {
                     let snap_id = self.g.fresh_core_local();
                     snap_stmts.push(Stmt::Let {
@@ -215,11 +215,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mono_res = self.g.ensure_mono_enum(res_enum_id, &res_targs)?;
         let res_rep = PhysicalRep::Enum(mono_res.core_id);
 
-        let ok_payload = cast_expr_rep(
+        let ok_payload = self.g.coerce_expr_rep(
             Expr::new(ExprKind::Local(val_local), val_rep, span),
             &target_rep,
             span,
         );
+        let ok_payload =
+            self.g
+                .coerce_expr_rep(ok_payload, &mono_res.variants[0].fields[0].2, span);
         let ok_expr = Expr::new(
             ExprKind::EnumLit {
                 enum_id: mono_res.core_id,

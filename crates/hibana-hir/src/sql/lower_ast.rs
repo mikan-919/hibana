@@ -10,11 +10,12 @@ use super::lower_struct::{
     resolve_or_emit_query_row_struct,
 };
 use super::schema::SchemaCatalog;
+use super::table_check_refine::table_multi_col_refined_type_expr;
 use hibana_span::{Error, R, Span};
 use hibana_syntax::lexer::SyntaxContext;
 use hibana_syntax::{
     BinaryOp, Block, Expr, ExprKind, FnDecl, ForIter, Item, MatchArm, Pat, PatKind, Program, Stmt,
-    TypeExpr, TypeExprKind, UseDecl, UseSelection, WithReq,
+    TypeAliasDecl, TypeExpr, TypeExprKind, UseDecl, UseSelection, WithReq,
 };
 use std::collections::HashMap;
 
@@ -28,6 +29,8 @@ pub(crate) fn build_sql_module_program(
     let uses = build_sql_module_uses(module_span);
     let mut items: Vec<Item> = Vec::new();
     let mut defined_structs: HashMap<String, Vec<(String, SqlBaseType, bool)>> = HashMap::new();
+
+    let mut refined_table_row_types: HashMap<String, TypeExpr> = HashMap::new();
 
     for tbl in &catalog.tables {
         if defined_structs.contains_key(&tbl.struct_name) {
@@ -51,6 +54,17 @@ pub(crate) fn build_sql_module_program(
         }
         defined_structs.insert(tbl.struct_name.clone(), sig);
         emit_row_struct_and_impls(&mut items, &tbl.struct_name, fields, ctx, tbl.span);
+        let base_struct_ty = named_type(&tbl.struct_name, Vec::new(), ctx, tbl.span);
+        if let Some(refined_ty) = table_multi_col_refined_type_expr(tbl, base_struct_ty, ctx) {
+            items.push(Item::TypeAlias(TypeAliasDecl {
+                is_pub: true,
+                name: format!("{}Checked", tbl.struct_name),
+                generics: Vec::new(),
+                ty: refined_ty.clone(),
+                span: tbl.span,
+            }));
+            refined_table_row_types.insert(tbl.struct_name.clone(), refined_ty);
+        }
     }
 
     if has_own_ddl && !catalog.ddl_stmts.is_empty() {
@@ -84,7 +98,15 @@ pub(crate) fn build_sql_module_program(
                 ctx,
             )?),
         };
-        items.push(Item::Fn(build_query_fn(q, row_struct_name.as_deref(), ctx)));
+        let row_refined_ty = row_struct_name
+            .as_deref()
+            .and_then(|rn| refined_table_row_types.get(rn));
+        items.push(Item::Fn(build_query_fn(
+            q,
+            row_struct_name.as_deref(),
+            row_refined_ty,
+            ctx,
+        )));
     }
 
     Ok(Program { uses, items })
@@ -126,7 +148,12 @@ fn build_sql_module_uses(span: Span) -> Vec<UseDecl> {
     ]
 }
 
-fn build_query_fn(q: &AnalyzedQuery, row_struct_name: Option<&str>, ctx: SyntaxContext) -> FnDecl {
+fn build_query_fn(
+    q: &AnalyzedQuery,
+    row_struct_name: Option<&str>,
+    row_refined_ty: Option<&TypeExpr>,
+    ctx: SyntaxContext,
+) -> FnDecl {
     let span = q.fn_span;
     let fn_params: Vec<(String, SyntaxContext, TypeExpr)> = q
         .params
@@ -247,11 +274,29 @@ fn build_query_fn(q: &AnalyzedQuery, row_struct_name: Option<&str>, ctx: SyntaxC
         }
         QueryMode::One => {
             let rname = row_struct_name.expect("row struct for :one");
-            let row_ty = named_type(rname, Vec::new(), ctx, span);
-            let ret_inner = wrap_option_type(row_ty, ctx, span);
+            let row_ty = row_refined_ty
+                .cloned()
+                .unwrap_or_else(|| named_type(rname, Vec::new(), ctx, span));
+            let ret_inner = wrap_option_type(row_ty.clone(), ctx, span);
             let rows_let = build_query_rows_let(sql_lit, params_array, ctx, span);
             let row0_let = build_first_row_let(ctx, span);
-            let built_struct = build_row_struct_lit(rname, &q.projections, "__sql_row", ctx, span);
+            let raw_struct = build_row_struct_lit(rname, &q.projections, "__sql_row", ctx, span);
+            let built_struct = if row_refined_ty.is_some() {
+                propagate_expr(
+                    Expr {
+                        kind: ExprKind::PathCall {
+                            path: vec!["refine".into()],
+                            ctx,
+                            type_args: vec![row_ty],
+                            args: vec![raw_struct],
+                        },
+                        span,
+                    },
+                    span,
+                )
+            } else {
+                raw_struct
+            };
             let some_row = call_single(vec!["Some".into()], built_struct, ctx, span);
             let none_row = path_expr("None", ctx, span);
             let if_expr = Expr {
@@ -277,8 +322,10 @@ fn build_query_fn(q: &AnalyzedQuery, row_struct_name: Option<&str>, ctx: SyntaxC
         }
         QueryMode::Many => {
             let rname = row_struct_name.expect("row struct for :many");
-            let row_ty = named_type(rname, Vec::new(), ctx, span);
-            let vec_row_ty = named_type("Vec", vec![row_ty], ctx, span);
+            let row_ty = row_refined_ty
+                .cloned()
+                .unwrap_or_else(|| named_type(rname, Vec::new(), ctx, span));
+            let vec_row_ty = named_type("Vec", vec![row_ty.clone()], ctx, span);
             let rows_let = build_query_rows_let(sql_lit, params_array, ctx, span);
             let out_let = Stmt::Let {
                 name: "__sql_out".into(),
@@ -291,7 +338,23 @@ fn build_query_fn(q: &AnalyzedQuery, row_struct_name: Option<&str>, ctx: SyntaxC
                 },
                 span,
             };
-            let built_struct = build_row_struct_lit(rname, &q.projections, "__sql_row", ctx, span);
+            let raw_struct = build_row_struct_lit(rname, &q.projections, "__sql_row", ctx, span);
+            let built_struct = if row_refined_ty.is_some() {
+                propagate_expr(
+                    Expr {
+                        kind: ExprKind::PathCall {
+                            path: vec!["refine".into()],
+                            ctx,
+                            type_args: vec![row_ty],
+                            args: vec![raw_struct],
+                        },
+                        span,
+                    },
+                    span,
+                )
+            } else {
+                raw_struct
+            };
             let push_assign = Stmt::Assign {
                 name: "__sql_out".into(),
                 ctx,

@@ -779,13 +779,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let (ce, fsp) = evaluated.remove(decl_name).unwrap();
             let fsym = ce.sym.clone();
             let coerced = self.coerce_to(ce, decl_ty, decl_rep, fsp)?;
-            if matches!(decl_ty.unrefine(), Ty::Int | Ty::Bool) {
-                self.facts.push(SymTerm::cmp(
-                    CmpOp::Eq,
-                    SymTerm::Field(Rc::new(st_sym.clone()), decl_name.clone()),
-                    fsym,
-                ));
-            }
+            self.g
+                .emit_struct_field_facts(&st_sym, decl_name, decl_ty, &fsym, &mut self.facts);
             ordered_core.push(coerced);
         }
         Ok(CheckedExpr {

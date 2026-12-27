@@ -648,7 +648,8 @@ fn walk_expr(
         HirExprKind::CallBuiltin { builtin, args } => {
             if let BuiltinCall::Refine(target_ty)
             | BuiltinCall::JsonToValue(target_ty)
-            | BuiltinCall::JsonFromValue(target_ty) = builtin
+            | BuiltinCall::JsonFromValue(target_ty)
+            | BuiltinCall::JsonSchema(target_ty) = builtin
             {
                 index_hir_type(cx, tp, target_ty, out);
             }
@@ -657,10 +658,12 @@ fn walk_expr(
             }
             match builtin {
                 BuiltinCall::Len => mk_prim(HirTypeKind::Int),
-                BuiltinCall::JsonToValue(_) => cx.hir.json_value_enum.map(|eid| HirType {
-                    kind: HirTypeKind::Enum(eid, Vec::new()),
-                    span: expr.span,
-                }),
+                BuiltinCall::JsonToValue(_) | BuiltinCall::JsonSchema(_) => {
+                    cx.hir.json_value_enum.map(|eid| HirType {
+                        kind: HirTypeKind::Enum(eid, Vec::new()),
+                        span: expr.span,
+                    })
+                }
                 BuiltinCall::Refine(target_ty) | BuiltinCall::JsonFromValue(target_ty) => {
                     Some(HirType {
                         kind: HirTypeKind::Enum(

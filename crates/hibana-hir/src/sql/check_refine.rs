@@ -1,4 +1,5 @@
 //! SQL 単一列 `CHECK (...)` 制約から Hibana 細分化型 `TypeExpr` への直接 AST 変換。
+//! 複数列テーブル `CHECK (...)` 制約は `table_check_refine` モジュールで変換する。
 
 use super::ast::{SqlBaseType, SqlBinOp, SqlExpr, SqlExprKind, SqlUnaryOp};
 use super::schema::ColumnSchema;
@@ -451,6 +452,14 @@ fn convert_check_term(
         }
         _ => None,
     }
+}
+
+pub(crate) fn convert_sql_const_expr(
+    expr: &SqlExpr,
+    hint: SqlBaseType,
+    ctx: SyntaxContext,
+) -> Option<Expr> {
+    convert_check_term(expr, "", hint, hint, "", ctx)
 }
 
 fn is_col_ref(expr: &SqlExpr, col_name: &str) -> bool {

@@ -334,6 +334,42 @@ pub fn collect_type_facts(ty: &Ty, term: &SymTerm, out: &mut Vec<SymTerm>) {
     }
 }
 
+/// 構造体リテラルのフィールド値 `val_sym` から `Field(st_sym, field_name)` に関する等式事実を収集する。
+pub fn emit_struct_field_facts(
+    st_sym: &SymTerm,
+    field_name: &str,
+    field_ty: &Ty,
+    val_sym: &SymTerm,
+    facts: &mut Vec<SymTerm>,
+) {
+    use hibana_core::CmpOp;
+    use std::rc::Rc;
+    let field_term = SymTerm::Field(Rc::new(st_sym.clone()), field_name.to_string());
+    match field_ty.unrefine() {
+        Ty::Int | Ty::Float | Ty::Bool => {
+            facts.push(SymTerm::cmp(CmpOp::Eq, field_term, val_sym.clone()));
+        }
+        Ty::Str => {
+            if matches!(val_sym, SymTerm::Str(_)) {
+                facts.push(SymTerm::cmp(CmpOp::Eq, field_term.clone(), val_sym.clone()));
+            }
+            facts.push(SymTerm::cmp(
+                CmpOp::Eq,
+                SymTerm::Len(Rc::new(field_term)),
+                SymTerm::Len(Rc::new(val_sym.clone())),
+            ));
+        }
+        Ty::Vec(_) => {
+            facts.push(SymTerm::cmp(
+                CmpOp::Eq,
+                SymTerm::Len(Rc::new(field_term)),
+                SymTerm::Len(Rc::new(val_sym.clone())),
+            ));
+        }
+        _ => {}
+    }
+}
+
 /// 依存細分化引数の記号置換を型内の述語に適用する。
 pub fn apply_sym_subst_to_ty(ty: &Ty, substs: &[(SymVar, SymTerm)]) -> Ty {
     match ty {

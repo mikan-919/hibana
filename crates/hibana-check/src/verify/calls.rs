@@ -214,9 +214,10 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                     };
                     let res_ty = Ty::Enum(self.g.hir.result_enum, vec![target_ty.clone(), Ty::Str]);
                     if let Ty::Refine { binder, pred, .. } = &target_ty {
-                        let vterm = val.to_refinement_term(self.g);
+                        let mut work_st = nst;
+                        let vterm = val.project_refinement_term(self.g, &mut work_st.facts);
                         let cond = pred.subst(*binder, &vterm);
-                        let mut ok_st = nst.clone();
+                        let mut ok_st = work_st.clone();
                         ok_st.facts.push(cond.clone());
                         if !self.g.prover.is_unsat(&ok_st.facts) {
                             out.push(SymOutcome::Value(
@@ -230,7 +231,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                                 },
                             ));
                         }
-                        let mut err_st = nst;
+                        let mut err_st = work_st;
                         err_st.facts.push(SymTerm::not(cond));
                         if !self.g.prover.is_unsat(&err_st.facts) {
                             out.push(SymOutcome::Value(
@@ -264,6 +265,9 @@ impl<'g, 'a> SymEngine<'g, 'a> {
             }
             BuiltinCall::JsonFromValue(target_hty) => {
                 self.eval_json_from_value_builtin(target_hty, &args[0], st, span)
+            }
+            BuiltinCall::JsonSchema(target_hty) => {
+                self.eval_json_schema_builtin(target_hty, st, span)
             }
             BuiltinCall::Panic => {
                 let evals = self.eval_expr(&args[0], st, Some(&Ty::Str))?;
@@ -300,6 +304,23 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 let hints = vec![None; args.len()];
                 let (pairs, mut out) = self.eval_expr_list(args, st, &hints)?;
                 for (mut pst, vals) in pairs {
+                    if vals.len() == 2
+                        && let (SymVal::Str(StrSym::Lit(a)), SymVal::Str(StrSym::Lit(b))) =
+                            (&vals[0].1, &vals[1].1)
+                        && let Some(res_b) = match other {
+                            BuiltinCall::StrStartsWith => Some(a.starts_with(b.as_str())),
+                            BuiltinCall::StrEndsWith => Some(a.ends_with(b.as_str())),
+                            BuiltinCall::StrContains => Some(a.contains(b.as_str())),
+                            _ => None,
+                        }
+                    {
+                        out.push(SymOutcome::Value(
+                            pst,
+                            Ty::Bool,
+                            SymVal::Bool(SymTerm::Bool(res_b)),
+                        ));
+                        continue;
+                    }
                     let arg_terms: Vec<SymTerm> = vals
                         .iter()
                         .map(|(_, v)| v.to_refinement_term(self.g))

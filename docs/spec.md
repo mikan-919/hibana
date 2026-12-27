@@ -29,8 +29,8 @@
 ## 2. 数値型分離・細分化型（純 Rust 静的証明）と物理アンボクシング
 
 - **`int` と `float` の分離**: `int` と `float` は暗黙変換や部分型関係を持たない独立したプリミティブ型である。
-- **細分化型**: `T[x -> P(x)]`（対象: `int`, `float`, `bool`, `String`, `Vec<T>`）。述語内でも `xs.len()` が使用できる。
-  - 例: `type Byte = int[x -> 0 <= x && x <= 255]`、`type NonZero = int[x -> x != 0]`、`type Positive = float[x -> x > 0.0]`、`type NonEmpty<T> = Vec<T>[v -> v.len() > 0]`。
+- **細分化型**: `T[x -> P(x)]`（対象: `int`, `float`, `bool`, `String`, `Vec<T>`, `struct`）。述語内でも `xs.len()` や構造体フィールド参照 `r.lo <= r.hi` が使用できる。
+  - 例: `type Byte = int[x -> 0 <= x && x <= 255]`、`type NonZero = int[x -> x != 0]`、`type Positive = float[x -> x > 0.0]`、`type NonEmpty<T> = Vec<T>[v -> v.len() > 0]`、`type ValidRange = Range[r -> r.lo <= r.hi]`。
   - 純 Rust の無限精度整数（区間伝播・差分論理・GCD 切り詰め整数 Fourier-Motzkin）および厳密有理数ソルバにより、部分型代入、ゼロ除算不在（`d != 0`）、配列添字境界（`0 <= i && i < v.len()`）をコンパイル時証明する。
 - **物理表現 `PhysicalRep` と `OverflowMode`**:
   - 1 パス区間導出により整数式・配列要素は `UInt8` (`0..=255`)、`Int32`、`Int53` (`SafeInt`)、`Int64` に分類され、JS (`Number`/`Uint8Array`/`Int32Array`/`BigInt`)・WASM (`i32`/`i64`/1B ストライド)・x86-64 Native (レジスタ即値/1B 配列) へ直接アンボクシングされる。
@@ -79,7 +79,7 @@
 
 - **`std` / `std::collections`**: `Option<A>` (`is_some`, `is_none`, `unwrap`, `unwrap_or`), `Result<A, E>` (`is_ok`, `is_err`, `unwrap`, `unwrap_or`), `Pair<A, B>`, `Map<K, V>` (`empty`, `len`, `is_empty`, `get`, `contains_key`, `insert`, `remove`, `keys`, `values`, `entries`, `from_entries`), `Set<K>` (`empty`, `len`, `is_empty`, `contains`, `insert`, `remove`, `values`, `to_vec`, `from_vec`), `Eq`, `Ord` (`int`, `float`, `String`, `bool`), `Display`, `Ref::update`, `to_float`, `parse_int`, `parse_float`, `abs`, `char_from_code`, `ends_with`, `str_contains`, `index_of`, `replace`, `join_str`, `to_utf8_bytes`, `from_utf8_bytes`, `max`, `min`, `contains`, `assert`, `assert_eq`, `map`, `filter`, `fold`, `find`, `some`, `every`, `range`, `sum`, `concat`, `reverse`, `get`, `first`, `last`, `trim`, `join`。
 - **`std::math`**: `abs_float(x: float) -> float`, `sqrt(x: float) -> float`, `floor(x: float) -> int`, `ceil(x: float) -> int`, `round(x: float) -> int`。
-- **`std::json`**: `JsonValue` (`Null`, `Bool`, `Int`, `Float`, `Str`, `Arr`, `Obj`, `get`), `parse(raw: String) -> Result<JsonValue, String>`, `stringify(jv: JsonValue) -> String`, `quote_str(s: String) -> String`, `to_value<T>(val: T) -> JsonValue`, `from_value<T>(jv: JsonValue) -> Result<T, String>`, `encode<T>(val: T) -> String`（証明済み細分化述語のゼロコスト消去）, `decode<T>(raw: String) -> Result<T, String>`（`.sql` `CHECK` 由来を含む全細分化条件のパス付き実行時検証＋狭小 `PhysicalRep` 直接アンボクシング、および `verify` での往復保存・不変条件証明対応）。
+- **`std::json`**: `JsonValue` (`Null`, `Bool`, `Int`, `Float`, `Str`, `Arr`, `Obj`, `get`), `parse(raw: String) -> Result<JsonValue, String>`, `stringify(jv: JsonValue) -> String`, `quote_str(s: String) -> String`, `to_value<T>(val: T) -> JsonValue`, `from_value<T>(jv: JsonValue) -> Result<T, String>`, `encode<T>(val: T) -> String`（証明済み細分化述語のゼロコスト消去）, `decode<T>(raw: String) -> Result<T, String>`（構造体横断細分化型および `.sql` 単一列・複数列 `CHECK` 由来を含む全細分化条件のパス付き実行時検証＋狭小 `PhysicalRep` 直接アンボクシング、および `verify` での往復保存・不変条件証明対応）, `schema<T>() -> JsonValue` / `schema_str<T>() -> String`（型構造・数値区間・文字列/配列長・有限リテラル `enum`/`const`・再帰 `$defs`/`$ref`・構造体横断 `x-hibana-refinement` を反映した JSON Schema Draft 2020-12 のコンパイル時自動導出）。
 - **`std::env` / `std::fs`**:
   - `pub capability Env { fn args() -> Vec<String> with {}; fn var(name: String) -> Option<String> with {}; fn exit(code: int) -> never with {} }`
   - `pub capability Fs { fn exists(path: String) -> bool with {}; fn read_text(path: String) -> Result<String, String> with {}; fn read_bytes(path: String) -> Result<Vec<Byte>, String> with {}; fn write_text(path: String, text: String) -> Result<unit, String> with {}; fn write_bytes(path: String, bytes: Vec<int>) -> Result<unit, String> with {} }`

@@ -12,6 +12,7 @@ mod parser;
 mod parser_expr;
 mod parser_query;
 mod schema;
+mod table_check_refine;
 
 use crate::ModuleId;
 use crate::vfs::{FileOverlays, normalize_path, vfs_is_file, vfs_read_to_string, vfs_resolve_file};

@@ -48,10 +48,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             HirPatKind::Wildcard => Ok(()),
             HirPatKind::Bind(hid, name) => {
                 let cid = self.g.fresh_core_local();
-                let sv = self.g.fresh_sym_var();
-                let st = SymTerm::Var(sv);
-                collect_type_facts(&occ.ty, &st, &mut self.facts);
-                self.bind_value_equality_fact(&occ.ty, &st, &occ.sym);
+                let st = if matches!(occ.ty.unrefine(), Ty::Struct(..)) {
+                    collect_type_facts(&occ.ty, &occ.sym, &mut self.facts);
+                    occ.sym.clone()
+                } else {
+                    let sv = self.g.fresh_sym_var();
+                    let st = if *occ.ty.unrefine() == Ty::Float {
+                        SymTerm::FloatVar(sv)
+                    } else {
+                        SymTerm::Var(sv)
+                    };
+                    collect_type_facts(&occ.ty, &st, &mut self.facts);
+                    self.bind_value_equality_fact(&occ.ty, &st, &occ.sym);
+                    st
+                };
                 self.locals.insert(
                     *hid,
                     LocalEntry {
@@ -710,10 +720,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut added_ids = Vec::with_capacity(binds.len());
         for (hid, name, occ) in binds {
             let cid = self.g.fresh_core_local();
-            let sv = self.g.fresh_sym_var();
-            let st = SymTerm::Var(sv);
-            collect_type_facts(&occ.ty, &st, &mut self.facts);
-            self.bind_value_equality_fact(&occ.ty, &st, &occ.sym);
+            let st = if matches!(occ.ty.unrefine(), Ty::Struct(..)) {
+                collect_type_facts(&occ.ty, &occ.sym, &mut self.facts);
+                occ.sym.clone()
+            } else {
+                let sv = self.g.fresh_sym_var();
+                let st = if *occ.ty.unrefine() == Ty::Float {
+                    SymTerm::FloatVar(sv)
+                } else {
+                    SymTerm::Var(sv)
+                };
+                collect_type_facts(&occ.ty, &st, &mut self.facts);
+                self.bind_value_equality_fact(&occ.ty, &st, &occ.sym);
+                st
+            };
             self.locals.insert(
                 *hid,
                 LocalEntry {

@@ -66,6 +66,27 @@ impl<'g, 'a> SymEngine<'g, 'a> {
         Ok(out)
     }
 
+    pub(crate) fn eval_json_schema_builtin(
+        &mut self,
+        target_hty: &HirType,
+        st: SymState,
+        span: Span,
+    ) -> R<Vec<SymOutcome>> {
+        let target_ty = self.resolve_state_type(target_hty, &st)?;
+        let s = self.g.derive_json_schema_string(&target_ty, span)?;
+        let jv_hir =
+            self.g.hir.json_value_enum.ok_or_else(|| {
+                hibana_span::Error::new("std::json が読み込まれていません").at(span)
+            })?;
+        let jv_ty = Ty::Enum(jv_hir, Vec::new());
+        let tok = SymTerm::App("$json_schema".into(), vec![SymTerm::Str(s.into())]);
+        Ok(vec![SymOutcome::Value(
+            st,
+            jv_ty.clone(),
+            SymVal::Opaque(jv_ty, tok),
+        )])
+    }
+
     pub(crate) fn try_eval_std_json_fn(
         &mut self,
         hfn: &HirFn,
@@ -75,9 +96,34 @@ impl<'g, 'a> SymEngine<'g, 'a> {
         expected: Option<&Ty>,
         span: Span,
     ) -> R<Option<Vec<SymOutcome>>> {
-        if self.g.mod_prefixes.get(&hfn.module).map(String::as_str) != Some("json")
-            || args.len() != 1
-        {
+        if self.g.mod_prefixes.get(&hfn.module).map(String::as_str) != Some("json") {
+            return Ok(None);
+        }
+        if matches!(hfn.name.as_str(), "schema" | "schema_str") && args.is_empty() {
+            let Some(ta) = explicit_targs.first() else {
+                return Ok(None);
+            };
+            let target_ty = self.resolve_state_type(ta, &st)?;
+            let s = self.g.derive_json_schema_string(&target_ty, span)?;
+            if hfn.name == "schema_str" {
+                return Ok(Some(vec![SymOutcome::Value(
+                    st,
+                    Ty::Str,
+                    SymVal::Str(StrSym::Lit(s)),
+                )]));
+            }
+            let jv_hir = self.g.hir.json_value_enum.ok_or_else(|| {
+                hibana_span::Error::new("std::json が読み込まれていません").at(span)
+            })?;
+            let jv_ty = Ty::Enum(jv_hir, Vec::new());
+            let tok = SymTerm::App("$json_schema".into(), vec![SymTerm::Str(s.into())]);
+            return Ok(Some(vec![SymOutcome::Value(
+                st,
+                jv_ty.clone(),
+                SymVal::Opaque(jv_ty, tok),
+            )]));
+        }
+        if args.len() != 1 {
             return Ok(None);
         }
         if !matches!(
@@ -260,39 +306,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
         match ty {
             Ty::Refine { base, binder, pred } => {
                 let base_cond = self.collect_value_refinement_cond(val, base, facts)?;
-                let vterm = match val {
-                    SymVal::Vec(vs) => {
-                        let proxy = SymTerm::Var(self.g.fresh_sym_var());
-                        facts.push(SymTerm::cmp(
-                            CmpOp::Eq,
-                            SymTerm::Len(Rc::new(proxy.clone())),
-                            vs.len_term(),
-                        ));
-                        proxy
-                    }
-                    SymVal::Str(ss) => {
-                        let proxy = SymTerm::Var(self.g.fresh_sym_var());
-                        facts.push(SymTerm::cmp(
-                            CmpOp::Eq,
-                            SymTerm::Len(Rc::new(proxy.clone())),
-                            ss.len_term(),
-                        ));
-                        proxy
-                    }
-                    SymVal::Struct { fields, .. } => {
-                        let proxy = SymTerm::Var(self.g.fresh_sym_var());
-                        for (fname, fv) in fields {
-                            let ft = fv.to_refinement_term(self.g);
-                            facts.push(SymTerm::cmp(
-                                CmpOp::Eq,
-                                SymTerm::Field(Rc::new(proxy.clone()), fname.clone()),
-                                ft,
-                            ));
-                        }
-                        proxy
-                    }
-                    other => other.to_refinement_term(self.g),
-                };
+                let vterm = val.project_refinement_term(self.g, facts);
                 Ok(SymTerm::and(base_cond, pred.subst(*binder, &vterm)))
             }
             Ty::Struct(sid, targs) => {

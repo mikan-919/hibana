@@ -23,6 +23,7 @@ pub(crate) struct TableSchema {
     pub struct_name: String,
     pub explicit_struct_name: bool,
     pub columns: Vec<ColumnSchema>,
+    pub table_checks: Vec<(SqlExpr, Span)>,
     pub span: Span,
 }
 
@@ -115,6 +116,9 @@ impl SchemaCatalog {
                             }
                             c.name = new_name.clone();
                         }
+                        for (tchk, _) in &mut self.tables[tbl_idx].table_checks {
+                            rename_col_in_expr(tchk, old_name, new_name);
+                        }
                     }
                     AlterAction::DropColumn { name, span } => {
                         let before = self.tables[tbl_idx].columns.len();
@@ -128,6 +132,11 @@ impl SchemaCatalog {
                             ))
                             .at(*span));
                         }
+                        self.tables[tbl_idx].table_checks.retain(|(tchk, _)| {
+                            let mut mentioned = Vec::new();
+                            collect_mentioned_cols(tchk, &mut mentioned);
+                            !mentioned.iter().any(|m| m.eq_ignore_ascii_case(name))
+                        });
                     }
                     AlterAction::RenameTable { new_name, new_span } => {
                         if !at.table.eq_ignore_ascii_case(new_name)
@@ -246,6 +255,7 @@ impl SchemaCatalog {
                 .retain(|(chk, _)| check_mentions_only_col(chk, &cname));
         }
 
+        let mut multi_col_checks = Vec::new();
         for (tchk, tsp) in &ct.table_checks {
             validate_check_expr(&ct.name, &cols, tchk)?;
             let mut mentioned = Vec::new();
@@ -256,6 +266,8 @@ impl SchemaCatalog {
                     .find(|c| c.name.eq_ignore_ascii_case(&mentioned[0]))
             {
                 target_col.checks.push((tchk.clone(), *tsp));
+            } else if mentioned.len() >= 2 {
+                multi_col_checks.push((tchk.clone(), *tsp));
             }
         }
 
@@ -269,6 +281,7 @@ impl SchemaCatalog {
             struct_name,
             explicit_struct_name,
             columns: cols,
+            table_checks: multi_col_checks,
             span: ct.name_span,
         });
         self.ddl_stmts.push(ct.raw_sql.clone());
@@ -487,7 +500,7 @@ fn check_mentions_only_col(expr: &SqlExpr, col_name: &str) -> bool {
     mentioned.len() == 1 && mentioned[0].eq_ignore_ascii_case(col_name)
 }
 
-fn collect_mentioned_cols(expr: &SqlExpr, out: &mut Vec<String>) {
+pub(crate) fn collect_mentioned_cols(expr: &SqlExpr, out: &mut Vec<String>) {
     match &expr.kind {
         SqlExprKind::Col { name, .. } => {
             if !out.iter().any(|c| c.eq_ignore_ascii_case(name)) {

@@ -517,6 +517,8 @@ pub enum BuiltinCall {
     JsonToValue(Box<HirType>),
     /// `__json_from_value<T>(jv) -> Result<T, String>`
     JsonFromValue(Box<HirType>),
+    /// `__json_schema<T>() -> std::json::JsonValue`
+    JsonSchema(Box<HirType>),
     StrSplit,
     StrSlice,
     StrStartsWith,

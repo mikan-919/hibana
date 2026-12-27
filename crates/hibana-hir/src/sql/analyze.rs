@@ -9,6 +9,7 @@ use super::check_refine::{
     base_type_expr, column_non_null_type_expr, non_negative_int_type, wrap_option_type,
 };
 use super::schema::{ColumnSchema, SchemaCatalog};
+use super::table_check_refine::{append_param_refinement, extract_insert_multi_col_param_preds};
 use hibana_span::{Error, R, Span};
 use hibana_syntax::lexer::{SyntaxContext, lex_with_origin};
 use hibana_syntax::parser::parse_tokens;
@@ -571,6 +572,37 @@ impl<'a> QueryAnalyzer<'a> {
                     }
                     for (val_expr, col) in vals.iter().zip(&target_cols) {
                         self.check_column_write_value(&ins.table, col, val_expr, &[])?;
+                    }
+                }
+                if rows.len() == 1 && !tbl.table_checks.is_empty() {
+                    let names_nulls: Vec<(String, bool)> = self
+                        .param_slots
+                        .iter()
+                        .map(|s| {
+                            let is_null = s.explicit.as_ref().is_some_and(|(_, _, opt, _)| *opt)
+                                || s.requires_nullable;
+                            (s.name.clone(), is_null)
+                        })
+                        .collect();
+                    for (pidx, pred) in extract_insert_multi_col_param_preds(
+                        tbl,
+                        &target_cols,
+                        &rows[0].0,
+                        &self.bind_to_param,
+                        &names_nulls,
+                        self.ctx,
+                    ) {
+                        let slot = &mut self.param_slots[pidx];
+                        if slot.explicit.is_none()
+                            && let Some((bt, _)) = slot.inferred_base
+                        {
+                            let base_t = slot
+                                .refined_ty
+                                .take()
+                                .unwrap_or_else(|| base_type_expr(bt, self.ctx, slot.first_span));
+                            slot.refined_ty =
+                                Some(append_param_refinement(base_t, &slot.name, pred, self.ctx));
+                        }
                     }
                 }
             }
