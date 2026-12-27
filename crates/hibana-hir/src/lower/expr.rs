@@ -113,6 +113,17 @@ impl LowerCtx {
                         );
                     }
                 }
+                if (self.in_verify_block || self.spec_only_mods.contains(&self.cur_mod))
+                    && let ExprKind::Path(p, ctx) = &receiver.kind
+                    && p.len() == 1
+                    && p[0] == "Ref"
+                    && self.lookup_local("Ref", *ctx).is_none()
+                {
+                    return self.err(
+                        "verify ブロックおよび .spec.hb 仕様ファイル内では Ref による状態変更は使用できません",
+                        span,
+                    );
+                }
                 let hrecv = self.lower_expr(receiver)?;
                 let mut htype_args = Vec::with_capacity(type_args.len());
                 for ta in type_args {

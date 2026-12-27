@@ -129,6 +129,12 @@ impl LowerCtx {
                             });
                         }
                         "Ref" => {
+                            if self.in_verify_block || self.spec_only_mods.contains(&self.cur_mod) {
+                                return self.err(
+                                    "verify ブロックおよび .spec.hb 仕様ファイル内では Ref 型は使用できません",
+                                    span,
+                                );
+                            }
                             if hargs.len() != 1 {
                                 return self.err("Ref<T> の型引数は 1 個です", span);
                             }

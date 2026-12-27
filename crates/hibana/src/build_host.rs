@@ -71,15 +71,14 @@ pub fn build_source_for_target(
     }
 }
 
-/// 指定 `.hb` ファイルを指定ターゲットの成果物バイト列へコンパイルする。
+/// 指定 `.hb` ファイルを指定ターゲットの成果物バイト列へコンパイルする（同ディレクトリの `<stem>.spec.hb` 自動適用）。
 pub fn build_file_for_target(input_path: &Path, target: BuildTarget) -> R<Vec<u8>> {
-    let src = fs::read_to_string(input_path).map_err(|e| {
-        Error::new(format!(
-            "ファイルを読めません ({}): {e}",
-            input_path.display()
-        ))
-    })?;
-    build_source_for_target(&src, input_path.parent(), target)
+    match target {
+        BuildTarget::Js => crate::to_js_file(input_path).map(String::into_bytes),
+        BuildTarget::Wasm => crate::to_wasm_file(input_path),
+        BuildTarget::LinuxX64 => crate::to_native_file(input_path, TargetOs::LinuxX64),
+        BuildTarget::WindowsX64 => crate::to_native_file(input_path, TargetOs::WindowsX64),
+    }
 }
 
 /// 親ディレクトリを必要に応じて作成してバイト列を書き込み、`executable == true` なら Unix 実行権限を付与する。
@@ -172,10 +171,8 @@ pub fn default_host_externs_with_args(
             exp_names.push(s.as_str());
         }
         let full_path = resolve_rel(root_wasm.as_deref(), rel_path);
-        let src = fs::read_to_string(&full_path)
-            .map_err(|e| format!("ファイルを読めません ({}): {e}", full_path.display()))?;
-        let art = crate::compile_wasm_library(&src, full_path.parent(), &exp_names)
-            .map_err(|e| e.to_string())?;
+        let art =
+            crate::compile_wasm_library_file(&full_path, &exp_names).map_err(|e| e.to_string())?;
         Ok(HostValue::Struct(vec![
             ("first".into(), bytes_to_host_vec(&art.wasm_bytes)),
             ("second".into(), HostValue::Str(art.abi_json)),

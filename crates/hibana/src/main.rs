@@ -9,10 +9,11 @@ const USAGE: &str = "\
 使い方:
   hibana <ファイル.hb> [プログラム引数...]
   hibana check <ファイル.hb...>
+  hibana verify <パス...> [--strict]
   hibana build <ファイル.hb> [--target <js|wasm|native|linux-x64|windows-x64>] [--exports <fn1,fn2>] [-o <出力先|->]
   hibana test <ファイル.hb...>
   hibana fmt <ファイル.hb...>
-  hibana instruction [syntax|refine|effects|macros|stdlib|targets|all|--list|--skill-md]";
+  hibana instruction [syntax|refine|verify|effects|macros|stdlib|targets|all|--list|--skill-md]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -30,12 +31,13 @@ fn main() {
             if !path.starts_with('-')
                 && !matches!(
                     path.as_str(),
-                    "check" | "build" | "test" | "fmt" | "instruction" | "instructions"
+                    "check" | "verify" | "build" | "test" | "fmt" | "instruction" | "instructions"
                 ) =>
         {
             run_eval(path, prog_args);
         }
         [cmd, paths @ ..] if cmd == "check" && !paths.is_empty() => run_check_cmd(paths),
+        [cmd, args @ ..] if cmd == "verify" && !args.is_empty() => run_verify_cmd(args),
         [cmd, rest @ ..] if cmd == "build" && !rest.is_empty() => run_build_cmd(rest),
         [cmd, paths @ ..] if cmd == "test" && !paths.is_empty() => run_tests_cmd(paths),
         [cmd, paths @ ..] if cmd == "fmt" && !paths.is_empty() => run_fmt_cmd(paths),
@@ -69,16 +71,16 @@ fn read_source(path: &str) -> String {
 }
 
 fn run_eval(path: &str, prog_args: &[String]) {
-    let src = read_source(path);
-    let base_dir = Path::new(path).parent();
+    let file_path = Path::new(path);
+    let base_dir = file_path.parent();
     // スクリプト実行時の相対パス引数（例: `hibana src/main.hb examples/foo.txt`）が
     // カレントディレクトリ基準でも正しく解決されるよう、prog_args 実行時（非空）は None（CWD）を優先し、
-    // ただし `use` モジュール解決のために base_dir は load_and_lower に渡す!
+    // ただし `use` および `.spec.hb` 自動解決のために `file_path` を `eval_file_with_host` に渡す
     let host = hibana::default_host_externs_with_args(
         if prog_args.is_empty() { base_dir } else { None },
         prog_args,
     );
-    match hibana::eval_with_host(&src, base_dir, &host) {
+    match hibana::eval_file_with_host(file_path, &host) {
         Ok(out) => {
             eprint!("{}", out.stderr);
             print!("{}", out.stdout);
@@ -95,10 +97,36 @@ fn run_eval(path: &str, prog_args: &[String]) {
 
 fn run_check_cmd(paths: &[String]) {
     for path in paths {
-        let src = read_source(path);
-        let base_dir = Path::new(path).parent();
-        if let Err(e) = hibana::check_source_with_dir(&src, base_dir) {
+        if let Err(e) = hibana::check_file(Path::new(path)) {
             eprintln!("{path}: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_verify_cmd(args: &[String]) {
+    let mut strict = false;
+    let mut paths = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--strict" => strict = true,
+            a if a.starts_with('-') => print_usage_and_exit(),
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    if paths.is_empty() {
+        print_usage_and_exit();
+    }
+    match hibana::verify_paths(&paths, strict) {
+        Ok(summary) => {
+            let ms = summary.elapsed.as_secs_f64() * 1000.0;
+            println!(
+                "検証完了: {} ファイル中 {} 件の verify を証明しました ({:.1} ms)",
+                summary.file_count, summary.verified_count, ms
+            );
+        }
+        Err(e) => {
+            eprintln!("証明エラー: {e}");
             process::exit(1);
         }
     }
@@ -169,8 +197,7 @@ fn run_build_cmd(args: &[String]) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
-        let src = read_source(in_str);
-        let art = match hibana::compile_wasm_library(&src, in_path.parent(), &exp_list) {
+        let art = match hibana::compile_wasm_library_file(in_path, &exp_list) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("コンパイルエラー: {e}");
@@ -223,9 +250,7 @@ fn run_tests_cmd(paths: &[String]) {
     let mut total = 0usize;
     let mut passed = 0usize;
     for path in paths {
-        let src = read_source(path);
-        let base_dir = Path::new(path).parent();
-        let summary = match hibana::run_tests_with_dir(&src, base_dir) {
+        let summary = match hibana::run_tests_file(Path::new(path)) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("{path}: {e}");

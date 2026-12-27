@@ -20,10 +20,13 @@ mod stmt;
 mod tests;
 #[cfg(test)]
 mod tests_v04;
+#[cfg(test)]
+mod tests_verify;
 mod traits;
 mod try_fail;
 mod ty;
 mod ufcs;
+pub mod verify;
 mod with_handle;
 
 use hibana_core::{FnId, Program};
@@ -32,6 +35,7 @@ use hibana_span::R;
 use std::collections::HashMap;
 
 pub use mono::CheckOptions;
+pub use verify::{VerifyReport, verify_hir_program};
 
 /// HIR プログラムを検査し、単相化・証明済みの Typed Core IR を生成する。
 pub fn check_and_lower(hir: &HirProgram) -> R<Program> {

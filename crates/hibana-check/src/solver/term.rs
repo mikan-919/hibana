@@ -20,6 +20,8 @@ pub enum SymTerm {
     /// 配列または文字列の長さ（常に `0 <= len(x)`）。
     Len(Rc<SymTerm>),
     Field(Rc<SymTerm>, String),
+    /// 未解釈純粋関数適用（同一引数に対する合同性 `a == b => f(a) == f(b)` を保持）。
+    App(String, Vec<SymTerm>),
     Neg(Rc<SymTerm>),
     Not(Rc<SymTerm>),
     Add(Rc<SymTerm>, Rc<SymTerm>),
@@ -189,6 +191,10 @@ impl SymTerm {
             SymTerm::Field(x, f) => {
                 SymTerm::Field(Rc::new(x.subst(target, replacement)), f.clone())
             }
+            SymTerm::App(name, args) => SymTerm::App(
+                name.clone(),
+                args.iter().map(|a| a.subst(target, replacement)).collect(),
+            ),
             SymTerm::Neg(x) => SymTerm::neg(x.subst(target, replacement)),
             SymTerm::Not(x) => SymTerm::not(x.subst(target, replacement)),
             SymTerm::Add(a, b) => {
@@ -224,6 +230,11 @@ impl SymTerm {
                 x.collect_lens(out);
             }
             SymTerm::Field(x, _) | SymTerm::Neg(x) | SymTerm::Not(x) => x.collect_lens(out),
+            SymTerm::App(_, args) => {
+                for a in args {
+                    a.collect_lens(out);
+                }
+            }
             SymTerm::Add(a, b)
             | SymTerm::Sub(a, b)
             | SymTerm::Mul(a, b)

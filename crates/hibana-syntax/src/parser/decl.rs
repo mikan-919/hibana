@@ -5,7 +5,8 @@ use crate::ast::{
     Block, CapabilityDecl, CapabilityOpDecl, EnumDecl, EnumVariantDecl, ExternBlockDecl,
     ExternFnDecl, FnDecl, GenericKind, GenericParam, ImplDecl, ImplMethodDecl, Item, MacroDecl,
     MacroTarget, Program, StructDecl, SyntaxDecl, TestBody, TestDecl, TestSuiteEntry, TraitBound,
-    TraitDecl, TraitMethodDecl, TypeAliasDecl, TypeExpr, UseDecl, UseSelection, WithReq,
+    TraitDecl, TraitMethodDecl, TypeAliasDecl, TypeExpr, UseDecl, UseSelection, VerifyDecl,
+    WithReq,
 };
 use crate::lexer::{SyntaxContext, Tok};
 use hibana_span::{Error, R};
@@ -158,11 +159,16 @@ impl<'a> Parser<'a> {
 
     fn parse_item(&mut self) -> R<Item> {
         let start = self.cur().span;
-        // 文脈キーワード `test 'name' { ... }`
+        // 文脈キーワード `test 'name' { ... }` / `verify 'name' (...) { ... }`
         if matches!(&self.cur().tok, Tok::Ident(s) if s == "test")
             && matches!(self.peek_tok(1), Tok::Str(_))
         {
             return self.parse_test_decl().map(Item::Test);
+        }
+        if matches!(&self.cur().tok, Tok::Ident(s) if s == "verify")
+            && matches!(self.peek_tok(1), Tok::Str(_))
+        {
+            return self.parse_verify_decl().map(Item::Verify);
         }
         if self.is_kw("syntax") {
             return self.parse_syntax_decl().map(Item::Syntax);
@@ -396,7 +402,7 @@ impl<'a> Parser<'a> {
                 }))
             }
             _ => self.err(
-                "宣言（use, fn, extern, struct, enum, type, trait, capability, impl, syntax, macro, test）が必要です",
+                "宣言（use, fn, extern, struct, enum, type, trait, capability, impl, syntax, macro, test, verify）が必要です",
             ),
         }
     }
@@ -540,6 +546,25 @@ impl<'a> Parser<'a> {
             name,
             body,
             span: start.merge(end_sp),
+        })
+    }
+
+    fn parse_verify_decl(&mut self) -> R<VerifyDecl> {
+        let start = self.bump().span; // 'verify'
+        let Tok::Str(name) = self.cur().tok.clone() else {
+            return self.err("verify の後に仕様名の文字列が必要です");
+        };
+        self.bump();
+        self.expect_punct("(")?;
+        let params = self.parse_typed_params_ctx(")")?;
+        self.expect_punct(")")?;
+        let body = self.parse_block()?;
+        let span = start.merge(body.span);
+        Ok(VerifyDecl {
+            name,
+            params,
+            body,
+            span,
         })
     }
 

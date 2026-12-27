@@ -11,7 +11,14 @@ pub mod macro_match;
 pub mod macro_pat;
 pub mod parser;
 
-pub use ast::*;
+pub use ast::{
+    BinaryOp, Block, CapabilityDecl, CapabilityOpDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
+    ExternBlockDecl, ExternFnDecl, FnDecl, ForIter, GenericKind, GenericParam, ImplDecl,
+    ImplMethodDecl, Item, MacroDecl, MacroTarget, MatchArm, Pat, PatKind, Program, PropagateMap,
+    QuoteItem, Stmt, StructDecl, SyntaxDecl, TemplatePart, TestBody, TestDecl, TestSuiteEntry,
+    TraitBound, TraitDecl, TraitMethodDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp,
+    UseDecl, UseSelection, VerifyDecl, WithOpArm, WithProvision, WithReq,
+};
 
 /// ソース文字列を構文解析し、不変の Surface AST を返す（`SourceId(0)`）。
 pub fn parse(src: &str) -> R<Program> {

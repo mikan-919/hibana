@@ -16,13 +16,25 @@ const RESERVED_WASM_EXPORTS: &[&str] = &["memory", "__hibana_alloc", "__hibana_r
 /// 基準ディレクトリ付きで `main` 実行用の `.wasm` バイナリを生成する。
 pub fn to_wasm_with_dir(src: &str, base_dir: Option<&Path>) -> R<Vec<u8>> {
     let hir = hibana_hir::load_and_lower(src, base_dir)?;
-    reject_wasm_extern_refinements(&hir)?;
+    emit_wasm_from_hir(&hir)
+}
+
+/// ディスク上の `.hb` ファイルをコンパニオン `.spec.hb` 自動ペアリング付きで `.wasm` へ変換する。
+pub fn to_wasm_file(path: &Path) -> R<Vec<u8>> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| Error::new(format!("ファイルを読めません ({}): {e}", path.display())))?;
+    let hir = hibana_hir::load_and_lower_file(path, &src)?;
+    emit_wasm_from_hir(&hir)
+}
+
+fn emit_wasm_from_hir(hir: &HirProgram) -> R<Vec<u8>> {
+    reject_wasm_extern_refinements(hir)?;
     let opts = CheckOptions {
         allow_host_build: false,
         allow_host_env_fs: false,
         ..CheckOptions::default()
     };
-    let (core, _) = crate::lower_hir_to_opt_core(&hir, opts)?;
+    let (core, _) = crate::lower_hir_to_opt_core(hir, opts)?;
     if core.entry.is_none() {
         return Err(Error::new("main 関数がありません"));
     }
@@ -36,6 +48,19 @@ pub fn compile_wasm_library(
     base_dir: Option<&Path>,
     exports: &[&str],
 ) -> R<WasmLibraryArtifact> {
+    let hir = hibana_hir::load_and_lower(src, base_dir)?;
+    compile_wasm_library_hir(&hir, exports)
+}
+
+/// ディスク上の `.hb` ファイルをコンパニオン `.spec.hb` 自動ペアリング付きで WASM ライブラリへコンパイルする。
+pub fn compile_wasm_library_file(path: &Path, exports: &[&str]) -> R<WasmLibraryArtifact> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| Error::new(format!("ファイルを読めません ({}): {e}", path.display())))?;
+    let hir = hibana_hir::load_and_lower_file(path, &src)?;
+    compile_wasm_library_hir(&hir, exports)
+}
+
+fn compile_wasm_library_hir(hir: &HirProgram, exports: &[&str]) -> R<WasmLibraryArtifact> {
     let mut seen_names = HashSet::with_capacity(exports.len());
     for &name in exports {
         if RESERVED_WASM_EXPORTS.contains(&name) {
@@ -48,8 +73,7 @@ pub fn compile_wasm_library(
         }
     }
 
-    let hir = hibana_hir::load_and_lower(src, base_dir)?;
-    reject_wasm_extern_refinements(&hir)?;
+    reject_wasm_extern_refinements(hir)?;
 
     let mut export_hirs = Vec::with_capacity(exports.len());
     for &name in exports {
@@ -68,7 +92,7 @@ pub fn compile_wasm_library(
             .with_sources(&hir.sources));
         }
         for param in &hfn.params {
-            if has_refinement(&hir, &param.ty) {
+            if has_refinement(hir, &param.ty) {
                 return Err(Error::new(format!(
                     "WASM 公開関数 {} の引数 {} に細分化型は直接使えません（境界では基底型を受け取り refine<T>(値) で検査してください）",
                     hfn.name, param.name
@@ -89,7 +113,7 @@ pub fn compile_wasm_library(
         library_mode: true,
         library_exports: export_hirs.iter().map(|(_, fid, _)| *fid).collect(),
     };
-    let (core, top_fn_map) = crate::lower_hir_to_opt_core(&hir, opts)?;
+    let (core, top_fn_map) = crate::lower_hir_to_opt_core(hir, opts)?;
 
     let mut specs = Vec::with_capacity(export_hirs.len());
     for (name, hir_fid, fspan) in export_hirs {

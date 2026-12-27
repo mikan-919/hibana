@@ -182,12 +182,14 @@ impl LowerCtx {
         let mut extern_fns = Vec::new();
         let mut functions = Vec::new();
         let mut tests = Vec::new();
+        let mut verifies = Vec::new();
 
         let mod_infos: Vec<HirModuleInfo> = modules
             .iter()
             .map(|m| HirModuleInfo {
                 id: m.id,
                 display_prefix: m.display_prefix.clone(),
+                is_spec_only: m.is_spec_only,
             })
             .collect();
 
@@ -513,13 +515,18 @@ impl LowerCtx {
                             id,
                             module: m.id,
                             is_pub: d.is_pub,
+                            is_spec_only: m.is_spec_only,
                             owner,
                             name: d.name.clone(),
                             type_params: tparams,
                             effect_params: eparams,
                             params,
                             ret,
-                            effects,
+                            effects: if m.is_spec_only {
+                                Some(Vec::new())
+                            } else {
+                                effects
+                            },
                             body,
                             span: d.span,
                         });
@@ -589,6 +596,7 @@ impl LowerCtx {
                                 id: fid,
                                 module: m.id,
                                 is_pub: ef.is_pub,
+                                is_spec_only: false,
                                 owner: None,
                                 name: ef.name.clone(),
                                 type_params: Vec::new(),
@@ -602,17 +610,30 @@ impl LowerCtx {
                         }
                     }
                     Item::Test(td) => {
+                        if m.is_spec_only {
+                            return self.err(
+                                ".spec.hb 仕様ファイル内では test の代わりに verify を記述してください",
+                                td.span,
+                            );
+                        }
                         self.lower_test_decl(td, m.id, &mut functions, &mut tests)?;
+                    }
+                    Item::Verify(vd) => {
+                        self.lower_verify_decl(vd, m.id, &mut verifies)?;
                     }
                 }
             }
         }
 
         check_alias_cycles(&type_aliases, &self.sources)?;
-        let entry = self.exports[&ENTRY_MODULE]
-            .fns
-            .get("main")
-            .map(|(fid, _)| *fid);
+        let entry = if self.spec_only_mods.contains(&ENTRY_MODULE) {
+            None
+        } else {
+            self.exports[&ENTRY_MODULE]
+                .fns
+                .get("main")
+                .map(|(fid, _)| *fid)
+        };
 
         let mut visible_fns = Vec::new();
         for m in modules {
@@ -645,6 +666,7 @@ impl LowerCtx {
             functions,
             entry,
             tests,
+            verifies,
             visible_fns,
             option_enum: self.option_enum.expect("std::Option present"),
             result_enum: self.result_enum.expect("std::Result present"),

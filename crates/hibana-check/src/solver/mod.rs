@@ -15,6 +15,7 @@ pub use interval::{Interval, fast_interval, infer_interval};
 pub use term::{SymTerm, SymVar};
 
 use hibana_core::{CmpOp, IntRep, OverflowMode};
+use std::collections::HashMap;
 
 const MAX_SAFE_I128: i128 = 9_007_199_254_740_991;
 const MIN_SAFE_I128: i128 = -9_007_199_254_740_991;
@@ -66,6 +67,31 @@ impl Prover {
         let proved = lia::prove_unsat_negated(&all_facts, goal);
         crate::cache::store_obligation(cache_key, proved);
         proved
+    }
+
+    /// `facts` 自体が充足不能（矛盾）かどうかを判定する（空虚な証明の検出・到達不能分岐の枝刈り用）。
+    pub fn is_unsat(&mut self, facts: &[SymTerm]) -> bool {
+        self.prove(facts, &SymTerm::Bool(false))
+    }
+
+    /// `facts ∧ ¬goal` を満たす整数・真偽値・有理数の反例割り当て（`SymVar -> SymTerm`）を探索する。
+    pub fn find_counterexample_model(
+        &mut self,
+        facts: &[SymTerm],
+        goal: &SymTerm,
+        target_vars: &[SymVar],
+    ) -> HashMap<SymVar, SymTerm> {
+        let mut all_facts = Vec::with_capacity(facts.len() + 8);
+        all_facts.extend_from_slice(facts);
+        let mut lens = Vec::new();
+        for f in facts {
+            f.collect_lens(&mut lens);
+        }
+        goal.collect_lens(&mut lens);
+        for l in lens {
+            all_facts.push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), l));
+        }
+        lia::find_sat_assignment_for_negated(&all_facts, goal, target_vars)
     }
 
     /// 整数項 `term` が `facts` の下で閉区間 `[lo, hi]` に収まるか証明する。

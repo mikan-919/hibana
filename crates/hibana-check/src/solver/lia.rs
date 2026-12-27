@@ -3,7 +3,7 @@
 use super::fm::{IntLe, add_lin, gcd_u128, mul_lin, solve_ineqs_and_diseqs, subst_var_in_lin};
 use super::interval::Interval;
 use super::real::is_real_branch_unsat;
-use super::term::{SymTerm, is_bool_term, is_real_term};
+use super::term::{SymTerm, SymVar, is_bool_term, is_real_term};
 use hibana_core::CmpOp;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -52,6 +52,12 @@ fn collect_leaf_atoms(t: &SymTerm, out: &mut HashSet<SymTerm>) {
             out.insert(t.clone());
             collect_leaf_atoms(x, out);
         }
+        SymTerm::App(_, args) => {
+            out.insert(t.clone());
+            for a in args {
+                collect_leaf_atoms(a, out);
+            }
+        }
         SymTerm::Var(_) | SymTerm::FloatVar(_) | SymTerm::Opaque(_) => {
             out.insert(t.clone());
         }
@@ -76,6 +82,203 @@ pub(crate) fn prove_unsat_negated(facts: &[SymTerm], goal: &SymTerm) -> bool {
     }
 
     branches.iter().all(|b| is_branch_unsat(b))
+}
+
+/// `facts ∧ ¬goal` が充足可能な枝から具体的な反例割り当てを構築する。
+pub(crate) fn find_sat_assignment_for_negated(
+    facts: &[SymTerm],
+    goal: &SymTerm,
+    target_vars: &[SymVar],
+) -> HashMap<SymVar, SymTerm> {
+    let mut clauses: Vec<SymTerm> = Vec::with_capacity(facts.len() + 1);
+    clauses.extend_from_slice(facts);
+    clauses.push(SymTerm::not(goal.clone()));
+
+    let mut branches: Vec<Vec<Lit>> = vec![Vec::new()];
+    for c in &clauses {
+        let Some(next) = expand_formula_into_branches(c, branches.clone()) else {
+            break;
+        };
+        branches = next;
+    }
+
+    for br in &branches {
+        if is_branch_unsat(br) {
+            continue;
+        }
+        return extract_model_from_sat_branch(br, clauses.as_slice(), target_vars);
+    }
+    extract_model_from_clauses(&clauses, target_vars)
+}
+
+fn extract_model_from_sat_branch(
+    lits: &[Lit],
+    clauses: &[SymTerm],
+    target_vars: &[SymVar],
+) -> HashMap<SymVar, SymTerm> {
+    let mut out: HashMap<SymVar, SymTerm> = HashMap::new();
+    let mut branch_facts = Vec::with_capacity(lits.len());
+    for lit in lits {
+        match lit {
+            Lit::BoolAtom(SymTerm::Var(v), val) => {
+                out.insert(*v, SymTerm::Bool(*val));
+                branch_facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Var(*v),
+                    SymTerm::Bool(*val),
+                ));
+            }
+            Lit::IntCmp(op, a, b) => {
+                branch_facts.push(SymTerm::cmp(*op, a.clone(), b.clone()));
+            }
+            Lit::RealCmp(op, a, b) => {
+                branch_facts.push(SymTerm::cmp(*op, a.clone(), b.clone()));
+            }
+            _ => {}
+        }
+    }
+    for &tv in target_vars {
+        if out.contains_key(&tv) {
+            continue;
+        }
+        let chosen = pick_concrete_int_for_var(tv, &branch_facts, clauses);
+        out.insert(tv, SymTerm::Int(chosen));
+        branch_facts.push(SymTerm::cmp(
+            CmpOp::Eq,
+            SymTerm::Var(tv),
+            SymTerm::Int(chosen),
+        ));
+    }
+    out
+}
+
+fn extract_model_from_clauses(
+    clauses: &[SymTerm],
+    target_vars: &[SymVar],
+) -> HashMap<SymVar, SymTerm> {
+    let mut out = HashMap::new();
+    let mut acc: Vec<SymTerm> = clauses.to_vec();
+    for &tv in target_vars {
+        let chosen = pick_concrete_int_for_var(tv, &acc, clauses);
+        out.insert(tv, SymTerm::Int(chosen));
+        acc.push(SymTerm::cmp(
+            CmpOp::Eq,
+            SymTerm::Var(tv),
+            SymTerm::Int(chosen),
+        ));
+    }
+    out
+}
+
+fn pick_concrete_int_for_var(
+    tv: SymVar,
+    active_facts: &[SymTerm],
+    raw_clauses: &[SymTerm],
+) -> i128 {
+    let v_term = SymTerm::Var(tv);
+    let iv = super::interval::infer_interval(active_facts, &v_term);
+    let mut candidates: Vec<i128> = Vec::with_capacity(32);
+    if let (Some(lo), Some(hi)) = (iv.lo, iv.hi)
+        && lo <= hi
+    {
+        if lo <= 0 && 0 <= hi {
+            candidates.push(0);
+        }
+        candidates.push(lo);
+        candidates.push(hi);
+        let mid = lo + (hi - lo) / 2;
+        candidates.push(mid);
+        for d in 1..=6 {
+            if let Some(v) = lo.checked_add(d)
+                && v <= hi
+            {
+                candidates.push(v);
+            }
+            if let Some(v) = hi.checked_sub(d)
+                && v >= lo
+            {
+                candidates.push(v);
+            }
+        }
+    } else if let Some(lo) = iv.lo {
+        if lo <= 0 {
+            candidates.push(0);
+        }
+        for d in [0, 1, 2, 3, 5, 10] {
+            if let Some(v) = lo.checked_add(d) {
+                candidates.push(v);
+            }
+        }
+    } else if let Some(hi) = iv.hi {
+        if 0 <= hi {
+            candidates.push(0);
+        }
+        for d in [0, 1, 2, 3, 5, 10] {
+            if let Some(v) = hi.checked_sub(d) {
+                candidates.push(v);
+            }
+        }
+    }
+    for base in [0i128, 1, -1, 2, -2, 3, -3, 5, -5, 10, -10, 255, 256] {
+        if iv.lo.is_none_or(|l| l <= base) && iv.hi.is_none_or(|h| base <= h) {
+            candidates.push(base);
+        }
+    }
+    let mut consts = Vec::new();
+    for c in raw_clauses {
+        collect_int_consts(c, &mut consts);
+    }
+    for c in consts {
+        for delta in [-1i128, 0, 1] {
+            if let Some(v) = c.checked_add(delta)
+                && iv.lo.is_none_or(|l| l <= v)
+                && iv.hi.is_none_or(|h| v <= h)
+            {
+                candidates.push(v);
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    for cand in &candidates {
+        if !seen.insert(*cand) {
+            continue;
+        }
+        let mut probe = active_facts.to_vec();
+        probe.push(SymTerm::cmp(CmpOp::Eq, v_term.clone(), SymTerm::Int(*cand)));
+        if !prove_unsat_negated(&probe, &SymTerm::Bool(false)) {
+            return *cand;
+        }
+    }
+    candidates.first().copied().unwrap_or(0)
+}
+
+fn collect_int_consts(t: &SymTerm, out: &mut Vec<i128>) {
+    match t {
+        SymTerm::Int(n) => {
+            if out.len() < 24 && !out.contains(n) {
+                out.push(*n);
+            }
+        }
+        SymTerm::Len(x) | SymTerm::Field(x, _) | SymTerm::Neg(x) | SymTerm::Not(x) => {
+            collect_int_consts(x, out);
+        }
+        SymTerm::App(_, args) => {
+            for a in args {
+                collect_int_consts(a, out);
+            }
+        }
+        SymTerm::Add(a, b)
+        | SymTerm::Sub(a, b)
+        | SymTerm::Mul(a, b)
+        | SymTerm::Cmp(_, a, b)
+        | SymTerm::And(a, b)
+        | SymTerm::Or(a, b) => {
+            collect_int_consts(a, out);
+            collect_int_consts(b, out);
+        }
+        _ => {}
+    }
 }
 
 fn expand_formula_into_branches(f: &SymTerm, branches: Vec<Vec<Lit>>) -> Option<Vec<Vec<Lit>>> {
@@ -258,34 +461,55 @@ impl IntArena {
 }
 
 fn canonicalize_congruence(cmps: &[(CmpOp, SymTerm, SymTerm)]) -> Vec<(CmpOp, SymTerm, SymTerm)> {
-    let mut eq_map: HashMap<SymTerm, SymTerm> = HashMap::new();
-    for (op, a, b) in cmps {
-        if *op == CmpOp::Eq && is_atomic_term(a) && is_atomic_term(b) && a != b {
-            let ra = resolve_rep(a, &eq_map);
-            let rb = resolve_rep(b, &eq_map);
-            if ra != rb {
-                eq_map.insert(ra, rb);
+    let mut cur = cmps.to_vec();
+    for _ in 0..8 {
+        let mut eq_map: HashMap<SymTerm, SymTerm> = HashMap::new();
+        for (op, a, b) in &cur {
+            if *op == CmpOp::Eq && is_atomic_term(a) && is_atomic_term(b) && a != b {
+                let ra = resolve_rep(a, &eq_map);
+                let rb = resolve_rep(b, &eq_map);
+                if ra != rb {
+                    if matches!(ra, SymTerm::Int(_)) && matches!(rb, SymTerm::Int(_)) {
+                        continue;
+                    }
+                    if matches!(ra, SymTerm::Int(_)) {
+                        eq_map.insert(rb, ra);
+                    } else {
+                        eq_map.insert(ra, rb);
+                    }
+                }
             }
         }
+        if eq_map.is_empty() {
+            break;
+        }
+        let next: Vec<(CmpOp, SymTerm, SymTerm)> = cur
+            .iter()
+            .map(|(op, a, b)| {
+                (
+                    *op,
+                    rewrite_congruence(a, &eq_map),
+                    rewrite_congruence(b, &eq_map),
+                )
+            })
+            .collect();
+        if next == cur {
+            break;
+        }
+        cur = next;
     }
-    if eq_map.is_empty() {
-        return cmps.to_vec();
-    }
-    cmps.iter()
-        .map(|(op, a, b)| {
-            (
-                *op,
-                rewrite_congruence(a, &eq_map),
-                rewrite_congruence(b, &eq_map),
-            )
-        })
-        .collect()
+    cur
 }
 
 fn is_atomic_term(t: &SymTerm) -> bool {
     matches!(
         t,
-        SymTerm::Var(_) | SymTerm::Opaque(_) | SymTerm::Len(_) | SymTerm::Field(..)
+        SymTerm::Var(_)
+            | SymTerm::Opaque(_)
+            | SymTerm::Len(_)
+            | SymTerm::Field(..)
+            | SymTerm::App(..)
+            | SymTerm::Int(_)
     )
 }
 
@@ -305,6 +529,10 @@ fn rewrite_congruence(t: &SymTerm, map: &HashMap<SymTerm, SymTerm>) -> SymTerm {
     let stepped = match t {
         SymTerm::Len(x) => SymTerm::Len(Rc::new(rewrite_congruence(x, map))),
         SymTerm::Field(x, f) => SymTerm::Field(Rc::new(rewrite_congruence(x, map)), f.clone()),
+        SymTerm::App(name, args) => SymTerm::App(
+            name.clone(),
+            args.iter().map(|a| rewrite_congruence(a, map)).collect(),
+        ),
         SymTerm::Neg(x) => SymTerm::neg(rewrite_congruence(x, map)),
         SymTerm::Add(a, b) => SymTerm::add(rewrite_congruence(a, map), rewrite_congruence(b, map)),
         SymTerm::Sub(a, b) => SymTerm::sub(rewrite_congruence(a, map), rewrite_congruence(b, map)),

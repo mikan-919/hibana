@@ -208,6 +208,40 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     sym: SymTerm::Bool(false),
                 })
             }
+            BuiltinCall::VerifyAssume => {
+                if args.len() != 1 {
+                    return self.g.err("assume の引数は 1 個です", span);
+                }
+                let cc = self.check_expr(&args[0], Some(&Ty::Bool))?;
+                let cond_sym = cc.sym.clone();
+                let _ = self.coerce_to(cc, &Ty::Bool, &PhysicalRep::Bool, args[0].span)?;
+                self.facts.push(cond_sym);
+                Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::Lit(hibana_core::Lit::Unit),
+                        PhysicalRep::Unit,
+                        span,
+                    ),
+                    ty: Ty::Unit,
+                    sym: SymTerm::Int(0),
+                })
+            }
+            BuiltinCall::VerifyAssert => {
+                if args.len() != 1 {
+                    return self.g.err("assert の引数は 1 個です", span);
+                }
+                let cc = self.check_expr(&args[0], Some(&Ty::Bool))?;
+                let _ = self.coerce_to(cc, &Ty::Bool, &PhysicalRep::Bool, args[0].span)?;
+                Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::Lit(hibana_core::Lit::Unit),
+                        PhysicalRep::Unit,
+                        span,
+                    ),
+                    ty: Ty::Unit,
+                    sym: SymTerm::Int(0),
+                })
+            }
             BuiltinCall::Refine(target_hty) => {
                 self.check_runtime_refine(target_hty, &args[0], span)
             }
