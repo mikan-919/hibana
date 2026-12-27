@@ -84,6 +84,15 @@ impl LowerCtx {
                     span,
                 });
             }
+            if name == "__json_schema" && htype_args.len() == 1 && hargs.is_empty() {
+                return Ok(HirExpr {
+                    kind: HirExprKind::CallBuiltin {
+                        builtin: BuiltinCall::JsonSchema(Box::new(htype_args.pop().unwrap())),
+                        args: Vec::new(),
+                    },
+                    span,
+                });
+            }
             if htype_args.is_empty()
                 && let Some((local_id, _)) = self.lookup_local(name, ctx)
             {

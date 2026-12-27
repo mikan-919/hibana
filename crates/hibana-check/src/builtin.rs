@@ -251,6 +251,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             BuiltinCall::JsonFromValue(target_hty) => {
                 self.check_json_from_value(target_hty, &args[0], span)
             }
+            BuiltinCall::JsonSchema(target_hty) => self.check_json_schema(target_hty, span),
             BuiltinCall::RefNew => {
                 if args.len() != 1 {
                     return self.g.err("Ref::new の引数は 1 個です", span);

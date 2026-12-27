@@ -1,16 +1,17 @@
 //! `hibana instruction json`（エイリアス: `serde`, `codec`）トピック本文。
 
-pub const TOPIC_JSON: &str = r#"# [json] 生成物ゼロの細分化型検証付き JSON シリアライザ (`std::json`)
+pub const TOPIC_JSON: &str = r#"# [json] 生成物ゼロの細分化型検証付き JSON シリアライザ & JSON Schema 導出 (`std::json`)
 
-## 1. 設計原則：マクロ・コード生成ゼロで細分化型と物理アンボクシングを直結
+## 1. 設計原則：マクロ・コード生成ゼロで細分化型・物理アンボクシング・JSON Schema を直結
 
-`std::json` は `*.gen.hb` や外部スキーマ定義を一切使わず、`hibana-check` の単相化パスが対象型 `T` の構造と細分化述語（`.sql` の `CHECK` 由来細分化型を含む）から `Typed Core IR` のエンコーダ・デコーダを直接合成します。
+`std::json` は `*.gen.hb` や外部スキーマ定義を一切使わず、`hibana-check` の単相化パスが対象型 `T` の構造と細分化述語（構造体横断細分化型および `.sql` の単一列・複数列 `CHECK` 由来細分化型を含む）から `Typed Core IR` のエンコーダ・デコーダ・JSON Schema を直接合成します。
 
 - **`json::encode<T>(val: T) -> String`**: 静的に証明済みの細分化述語を実行時コストゼロで消去し、RFC 8259 JSON 文字列へ直列化します。
-- **`json::decode<T>(raw: String) -> Result<T, String>`**: RFC 8259 JSON（`\uXXXX` および UTF-16 サロゲートペア対応）を解析し、すべてのフィールド・配列要素・コンテナの細分化条件を一括検証した上で、`Byte` (`Uint8Array`) / `Int32` / `SafeInt` 等の狭小 `PhysicalRep` へ直接アンボクシングして返します。違反時は `$.items[1].port: 細分化型の条件を満たしません (値: 70000)` のように JSON パス付きエラーを返します。
+- **`json::decode<T>(raw: String) -> Result<T, String>`**: RFC 8259 JSON（`\uXXXX` および UTF-16 サロゲートペア対応）を解析し、すべてのフィールド・配列要素・構造体横断不変条件を一括検証した上で、`Byte` (`Uint8Array`) / `Int32` / `SafeInt` 等の狭小 `PhysicalRep` へ直接アンボクシングして返します。違反時は `$.items[1].port: 細分化型の条件を満たしません (値: 70000)` のように JSON パス付きエラーを返します。
+- **`json::schema<T>() -> JsonValue` / `json::schema_str<T>() -> String`**: 型 `T` の構造と細分化述語から **JSON Schema (Draft 2020-12)** をコンパイル時に自動導出します（`minimum`/`maximum`、`exclusiveMinimum`/`exclusiveMaximum`、`minLength`/`maxLength`、`minItems`/`maxItems`、`Set<T>` の `uniqueItems: true`、有限リテラル選言 `s == 'a' || s == 'b'` / SQL `CHECK (col IN (...))` からの `enum`/`const`、`Option<U>` フィールドの `required` 自動省略、再帰 ADT の `$defs` + `$ref` 循環解決、構造体横断細分化型の `x-hibana-refinement` メタデータ出力に対応）。
 - **`json::to_value<T>(val: T) -> JsonValue` / `json::from_value<T>(jv: JsonValue) -> Result<T, String>`**: 動的検査用の `JsonValue` 木との相互変換です。
 - **`json::parse(raw: String) -> Result<JsonValue, String>` / `json::stringify(jv: JsonValue) -> String`**: スキーマなしの RFC 8259 JSON 解析・文字列化と `jv.get('key')` 検索を提供します。
-- **非対応型のコンパイル時拒否**: 関数・クロージャ型、`Ref<T>`、`never` を含む型を `encode` / `decode` に渡すとコンパイル時に拒否されます。
+- **非対応型のコンパイル時拒否**: 関数・クロージャ型、`Ref<T>`、`never` を含む型を `encode` / `decode` / `schema` に渡すとコンパイル時に拒否されます。
 
 ## 2. 型ごとの JSON ワイヤー表現規約
 

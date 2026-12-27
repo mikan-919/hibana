@@ -430,10 +430,10 @@ impl<'a> GlobalCtx<'a> {
                 let b_ty = self.resolve_type(base, subst, self_ty, env_syms)?;
                 if !matches!(
                     b_ty.unrefine(),
-                    Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Vec(_)
+                    Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Vec(_) | Ty::Struct(..)
                 ) {
                     return self.err(
-                        "細分化型は int, float, bool, String, Vec<T> に対してのみ指定できます",
+                        "細分化型は int, float, bool, String, Vec<T>, struct に対してのみ指定できます",
                         hty.span,
                     );
                 }

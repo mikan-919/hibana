@@ -22,6 +22,7 @@ Hibana は `*.gen.hb` のような中間コード生成ファイルを一切作�
 - **`CHECK (...)` から Hibana 細分化型への自動変換**:
   - 単一列の `CHECK` 制約（比較、`AND`/`OR`/`NOT`、`BETWEEN`、`IN (...)`、`length(col)` → `len(col)`、四則演算）は構造体フィールドと `INSERT` / `UPDATE SET` 引数の細分化型へ変換されます。
   - 例: `price INTEGER NOT NULL CHECK (price >= 0)` → `int[price -> price >= 0]`（負数や未証明の `int` を渡すとコンパイルエラー、証明済みなら実行時コストゼロ）。
+  - 複数列にまたがる非 NULL テーブル制約（例: `CHECK (start_day <= end_day)`）は、構造体横断細分化型エイリアス `pub type <Struct>Checked = <Struct>[__r -> __r.start_day <= __r.end_day]`、全列射影クエリの戻り値型＋行復元時検証、および単一行 `INSERT` 関数の引数間依存細分化型（例: `end_day: int[end_day -> start_day <= end_day]`）へ自動変換されます。
 - **クエリアノテーション**:
   - `-- name: <fn_name> :one` → `Result<Option<RowTy>, String> with SqlDb`
   - `-- name: <fn_name> :many` → `Result<Vec<RowTy>, String> with SqlDb`

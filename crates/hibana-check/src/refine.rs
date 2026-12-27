@@ -76,7 +76,26 @@ impl<'a> GlobalCtx<'a> {
 
         let mut local_facts = facts.to_vec();
         collect_type_facts(actual, actual_sym, &mut local_facts);
+        if let Ty::Struct(sid, targs) = actual.unrefine().clone()
+            && let Ok(mono_st) = self.ensure_mono_struct(sid, &targs)
+        {
+            for (fname, fty, _) in &mono_st.fields {
+                let fsym = SymTerm::Field(std::rc::Rc::new(actual_sym.clone()), fname.clone());
+                collect_type_facts(fty, &fsym, &mut local_facts);
+            }
+        }
         self.prove_ty_predicates(&local_facts, actual_sym, expected, span)
+    }
+
+    pub fn emit_struct_field_facts(
+        &self,
+        st_sym: &SymTerm,
+        field_name: &str,
+        field_ty: &Ty,
+        val_sym: &SymTerm,
+        facts: &mut Vec<SymTerm>,
+    ) {
+        crate::ty::emit_struct_field_facts(st_sym, field_name, field_ty, val_sym, facts);
     }
 
     pub fn verify_base_compatible(&self, a: &Ty, e: &Ty, span: Span) -> R<()> {
@@ -435,6 +454,13 @@ impl<'a> GlobalCtx<'a> {
                     sym_to_local,
                     span,
                 )?;
+                if inner.rep == PhysicalRep::Float64 {
+                    return Ok(Expr::new(
+                        ExprKind::FloatNeg(Box::new(inner)),
+                        PhysicalRep::Float64,
+                        span,
+                    ));
+                }
                 let c = cast_expr_rep(inner, &PhysicalRep::Int(IntRep::Int64), span);
                 Ok(Expr::new(
                     ExprKind::IntNeg {
@@ -446,30 +472,40 @@ impl<'a> GlobalCtx<'a> {
                 ))
             }
             SymTerm::Add(a, b) | SymTerm::Sub(a, b) | SymTerm::Mul(a, b) => {
-                let la = cast_expr_rep(
-                    self.build_runtime_term_expr(
-                        a,
-                        binder,
-                        val_local,
-                        val_rep,
-                        sym_to_local,
-                        span,
-                    )?,
-                    &PhysicalRep::Int(IntRep::Int64),
+                let ra = self.build_runtime_term_expr(
+                    a,
+                    binder,
+                    val_local,
+                    val_rep,
+                    sym_to_local,
                     span,
-                );
-                let lb = cast_expr_rep(
-                    self.build_runtime_term_expr(
-                        b,
-                        binder,
-                        val_local,
-                        val_rep,
-                        sym_to_local,
-                        span,
-                    )?,
-                    &PhysicalRep::Int(IntRep::Int64),
+                )?;
+                let rb = self.build_runtime_term_expr(
+                    b,
+                    binder,
+                    val_local,
+                    val_rep,
+                    sym_to_local,
                     span,
-                );
+                )?;
+                if ra.rep == PhysicalRep::Float64 || rb.rep == PhysicalRep::Float64 {
+                    let fop = match term {
+                        SymTerm::Add(..) => hibana_core::FloatBinOp::Add,
+                        SymTerm::Sub(..) => hibana_core::FloatBinOp::Sub,
+                        _ => hibana_core::FloatBinOp::Mul,
+                    };
+                    return Ok(Expr::new(
+                        ExprKind::FloatBin {
+                            op: fop,
+                            lhs: Box::new(ra),
+                            rhs: Box::new(rb),
+                        },
+                        PhysicalRep::Float64,
+                        span,
+                    ));
+                }
+                let la = cast_expr_rep(ra, &PhysicalRep::Int(IntRep::Int64), span);
+                let lb = cast_expr_rep(rb, &PhysicalRep::Int(IntRep::Int64), span);
                 let op = match term {
                     SymTerm::Add(..) => IntBinOp::Add,
                     SymTerm::Sub(..) => IntBinOp::Sub,

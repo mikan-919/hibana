@@ -112,38 +112,49 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let erep = self.g.physical_rep_of_ty(&ety, &self.facts)?;
                     let init_sym = init_checked.sym.clone();
                     let coerced = self.coerce_to(init_checked, &ety, &erep, *span)?;
-                    let sv = self.g.fresh_sym_var();
-                    let st = if *ety.unrefine() == Ty::Float {
-                        SymTerm::FloatVar(sv)
+                    let st = if matches!(ety.unrefine(), Ty::Struct(..)) {
+                        collect_type_facts(&ety, &init_sym, &mut self.facts);
+                        init_sym
                     } else {
-                        SymTerm::Var(sv)
+                        let sv = self.g.fresh_sym_var();
+                        let st = if *ety.unrefine() == Ty::Float {
+                            SymTerm::FloatVar(sv)
+                        } else {
+                            SymTerm::Var(sv)
+                        };
+                        collect_type_facts(&ety, &st, &mut self.facts);
+                        self.bind_value_equality_fact(&ety, &st, &init_sym);
+                        st
                     };
-                    collect_type_facts(&ety, &st, &mut self.facts);
-                    self.bind_value_equality_fact(&ety, &st, &init_sym);
                     (ety, erep, coerced, st)
                 } else {
-                    let base_ty = if *mutable && self.mutated_in_fn.contains(id) {
+                    let is_mutated = *mutable && self.mutated_in_fn.contains(id);
+                    let base_ty = if is_mutated {
                         init_checked.ty.unrefine().clone()
                     } else {
                         init_checked.ty.clone()
                     };
-                    let sv = self.g.fresh_sym_var();
-                    let st = if *base_ty.unrefine() == Ty::Float {
-                        SymTerm::FloatVar(sv)
-                    } else {
-                        SymTerm::Var(sv)
-                    };
-                    let rep = if *mutable
-                        && self.mutated_in_fn.contains(id)
-                        && matches!(base_ty.unrefine(), Ty::Int)
-                    {
+                    let rep = if is_mutated && matches!(base_ty.unrefine(), Ty::Int) {
                         PhysicalRep::Int(IntRep::Int64)
                     } else {
                         init_checked.core.rep.clone()
                     };
+                    let init_sym = init_checked.sym;
                     let coerced = cast_expr_rep(init_checked.core, &rep, *span);
-                    collect_type_facts(&base_ty, &st, &mut self.facts);
-                    self.bind_value_equality_fact(&base_ty, &st, &init_checked.sym);
+                    let st = if !is_mutated && matches!(base_ty.unrefine(), Ty::Struct(..)) {
+                        collect_type_facts(&base_ty, &init_sym, &mut self.facts);
+                        init_sym
+                    } else {
+                        let sv = self.g.fresh_sym_var();
+                        let st = if *base_ty.unrefine() == Ty::Float {
+                            SymTerm::FloatVar(sv)
+                        } else {
+                            SymTerm::Var(sv)
+                        };
+                        collect_type_facts(&base_ty, &st, &mut self.facts);
+                        self.bind_value_equality_fact(&base_ty, &st, &init_sym);
+                        st
+                    };
                     (base_ty, rep, coerced, st)
                 };
 

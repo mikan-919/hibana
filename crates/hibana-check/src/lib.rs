@@ -19,6 +19,8 @@ mod json_decode_adt;
 mod json_decode_map;
 mod json_encode;
 mod json_ir;
+mod json_schema;
+mod json_schema_pred;
 mod mono;
 mod pattern;
 mod pattern_matrix;

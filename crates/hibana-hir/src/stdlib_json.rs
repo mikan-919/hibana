@@ -524,4 +524,14 @@ pub fn decode<T>(raw: String) -> Result<T, String> with {} {
         Err(e) -> Err(e),
     }
 }
+
+/// 型 T の構造と細分化述語から JSON Schema (Draft 2020-12) の JsonValue 木をコンパイル時に導出する。
+pub fn schema<T>() -> JsonValue with {} {
+    __json_schema<T>()
+}
+
+/// 型 T の構造と細分化述語から JSON Schema (Draft 2020-12) の JSON 文字列を導出する。
+pub fn schema_str<T>() -> String with {} {
+    stringify(__json_schema<T>())
+}
 "#;

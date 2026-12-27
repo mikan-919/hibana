@@ -371,6 +371,32 @@ fn expand_formula_into_branches(f: &SymTerm, branches: Vec<Vec<Lit>>) -> Option<
 
 fn is_branch_unsat(lits: &[Lit]) -> bool {
     let mut bool_vals: HashMap<&SymTerm, bool> = HashMap::new();
+    let mut real_atoms: HashSet<SymTerm> = HashSet::new();
+    for lit in lits {
+        if let Lit::RealCmp(_, a, b) = lit {
+            collect_leaf_atoms(a, &mut real_atoms);
+            collect_leaf_atoms(b, &mut real_atoms);
+        }
+    }
+    let mut changed = !real_atoms.is_empty();
+    while changed {
+        changed = false;
+        for lit in lits {
+            if let Lit::IntCmp(_, a, b) = lit {
+                let mut ca = HashSet::new();
+                collect_leaf_atoms(a, &mut ca);
+                collect_leaf_atoms(b, &mut ca);
+                if ca.iter().any(|x| real_atoms.contains(x)) {
+                    for x in ca {
+                        if real_atoms.insert(x) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut real_cmps: Vec<(CmpOp, &SymTerm, &SymTerm)> = Vec::new();
     let mut str_cmps: Vec<(CmpOp, &SymTerm, &SymTerm)> = Vec::new();
     let mut int_cmps: Vec<(CmpOp, SymTerm, SymTerm)> = Vec::new();
@@ -389,7 +415,16 @@ fn is_branch_unsat(lits: &[Lit]) -> bool {
             Lit::BoolEq(..) => {}
             Lit::RealCmp(op, a, b) => real_cmps.push((*op, a, b)),
             Lit::StrCmp(op, a, b) => str_cmps.push((*op, a, b)),
-            Lit::IntCmp(op, a, b) => int_cmps.push((*op, a.clone(), b.clone())),
+            Lit::IntCmp(op, a, b) => {
+                let mut ca = HashSet::new();
+                collect_leaf_atoms(a, &mut ca);
+                collect_leaf_atoms(b, &mut ca);
+                if !real_atoms.is_empty() && ca.iter().any(|x| real_atoms.contains(x)) {
+                    real_cmps.push((*op, a, b));
+                } else {
+                    int_cmps.push((*op, a.clone(), b.clone()));
+                }
+            }
         }
     }
 

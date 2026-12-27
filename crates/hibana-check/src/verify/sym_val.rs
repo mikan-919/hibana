@@ -140,6 +140,59 @@ impl VecSym {
 }
 
 impl SymVal {
+    /// 細分化述語（`T[x -> P(x)]`）の評価環境に渡せる `SymTerm` へ投影し、
+    /// `Vec` / `String` の長さや `Struct` の各フィールド投影に関する等式事実を `facts` へ追加する。
+    pub(crate) fn project_refinement_term(
+        &self,
+        g: &mut GlobalCtx<'_>,
+        facts: &mut Vec<SymTerm>,
+    ) -> SymTerm {
+        match self {
+            SymVal::Vec(vs) => {
+                let proxy = SymTerm::Var(g.fresh_sym_var());
+                facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(Rc::new(proxy.clone())),
+                    vs.len_term(),
+                ));
+                proxy
+            }
+            SymVal::Str(ss) => {
+                let proxy = SymTerm::Var(g.fresh_sym_var());
+                if let StrSym::Lit(lit) = ss {
+                    facts.push(SymTerm::cmp(
+                        CmpOp::Eq,
+                        proxy.clone(),
+                        SymTerm::Str(lit.as_str().into()),
+                    ));
+                }
+                facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(Rc::new(proxy.clone())),
+                    ss.len_term(),
+                ));
+                proxy
+            }
+            SymVal::Struct { fields, .. } => {
+                let proxy = SymTerm::Var(g.fresh_sym_var());
+                for (fname, fv) in fields {
+                    let ft = fv.project_refinement_term(g, facts);
+                    let fproj = SymTerm::Field(Rc::new(proxy.clone()), fname.clone());
+                    facts.push(SymTerm::cmp(CmpOp::Eq, fproj.clone(), ft.clone()));
+                    if matches!(fv, SymVal::Str(_) | SymVal::Vec(_)) {
+                        facts.push(SymTerm::cmp(
+                            CmpOp::Eq,
+                            SymTerm::Len(Rc::new(fproj)),
+                            SymTerm::Len(Rc::new(ft)),
+                        ));
+                    }
+                }
+                proxy
+            }
+            other => other.to_refinement_term(g),
+        }
+    }
+
     /// 細分化述語（`T[x -> P(x)]`）の評価環境に渡せる `SymTerm` へ投影する。
     pub(crate) fn to_refinement_term(&self, g: &mut GlobalCtx<'_>) -> SymTerm {
         match self {
@@ -183,21 +236,7 @@ pub(crate) fn make_symbolic_input(
     match ty {
         Ty::Refine { base, binder, pred } => {
             let inner = make_symbolic_input(g, base, facts, model_vars, adt_depth)?;
-            let term_for_pred = match &inner {
-                SymVal::Vec(vs) => {
-                    let proxy = SymTerm::Var(g.fresh_sym_var());
-                    let proxy_len = SymTerm::Len(Rc::new(proxy.clone()));
-                    facts.push(SymTerm::cmp(CmpOp::Eq, proxy_len, vs.len_term()));
-                    proxy
-                }
-                SymVal::Str(ss) => {
-                    let proxy = SymTerm::Var(g.fresh_sym_var());
-                    let proxy_len = SymTerm::Len(Rc::new(proxy.clone()));
-                    facts.push(SymTerm::cmp(CmpOp::Eq, proxy_len, ss.len_term()));
-                    proxy
-                }
-                other => other.to_refinement_term(g),
-            };
+            let term_for_pred = inner.project_refinement_term(g, facts);
             facts.push(pred.subst(*binder, &term_for_pred));
             Ok(inner)
         }

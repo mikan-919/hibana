@@ -638,27 +638,7 @@ impl<'g, 'a> SymEngine<'g, 'a> {
     ) -> R<()> {
         if let Ty::Refine { base, binder, pred } = expected {
             self.check_refinement_subtype(st, _got_ty, val, base, span)?;
-            let vterm = match val {
-                SymVal::Vec(vs) => {
-                    let proxy = SymTerm::Var(self.g.fresh_sym_var());
-                    st.facts.push(SymTerm::cmp(
-                        CmpOp::Eq,
-                        SymTerm::Len(Rc::new(proxy.clone())),
-                        vs.len_term(),
-                    ));
-                    proxy
-                }
-                SymVal::Str(ss) => {
-                    let proxy = SymTerm::Var(self.g.fresh_sym_var());
-                    st.facts.push(SymTerm::cmp(
-                        CmpOp::Eq,
-                        SymTerm::Len(Rc::new(proxy.clone())),
-                        ss.len_term(),
-                    ));
-                    proxy
-                }
-                other => other.to_refinement_term(self.g),
-            };
+            let vterm = val.project_refinement_term(self.g, &mut st.facts);
             let goal = pred.subst(*binder, &vterm);
             if !self.g.prover.prove(&st.facts, &goal) {
                 return Err(self.counterexample_error(
