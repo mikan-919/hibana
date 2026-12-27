@@ -13,6 +13,7 @@ mod stmt;
 mod ty_pat;
 
 use crate::loader::LoadedModule;
+use crate::loader_expand::LoadedBundle;
 use crate::{
     BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT,
     ENTRY_MODULE, EffectParamId, HirEnumId, HirFnId, HirLocalId, HirPat, HirPatKind, HirProgram,
@@ -85,17 +86,32 @@ pub(crate) struct ModuleImportScope {
     pub(crate) imported_ctors: HashMap<String, Vec<(ModuleId, CtorRef)>>,
 }
 
-pub(crate) fn lower_modules(
-    sources: Vec<SourceFile>,
-    modules: Vec<LoadedModule>,
-    std_mod_id: ModuleId,
-    std_collections_mod_id: ModuleId,
-    resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
-) -> R<HirProgram> {
+pub(crate) fn lower_modules(bundle: LoadedBundle) -> R<HirProgram> {
+    let LoadedBundle {
+        sources,
+        source_texts,
+        modules,
+        std_mod_id,
+        std_collections_mod_id,
+        resolved_uses,
+        macro_defs,
+        macro_traces,
+    } = bundle;
     let mut cx = LowerCtx::new(sources, std_mod_id, std_collections_mod_id, &modules);
     cx.collect_all_declarations(&modules)?;
     cx.build_import_scopes(&modules, &resolved_uses)?;
-    cx.lower_all_modules(&modules)
+    let mut hir = cx.lower_all_modules(&modules)?;
+    hir.source_texts = source_texts;
+    hir.macro_defs = macro_defs;
+    hir.macro_traces = macro_traces;
+    for m in &modules {
+        for (u_idx, u) in m.ast.uses.iter().enumerate() {
+            if let Some(&target_id) = resolved_uses.get(&(m.id, u_idx)) {
+                hir.use_links.push((m.id, u.span, target_id));
+            }
+        }
+    }
+    Ok(hir)
 }
 
 pub(crate) struct LowerCtx {
@@ -143,6 +159,88 @@ pub(crate) struct LowerCtx {
 }
 
 impl LowerCtx {
+    pub(crate) fn lower_impl(&mut self, d: &hibana_syntax::ImplDecl) -> R<crate::HirImpl> {
+        let (tparams, eparams) = self.enter_generics(&d.generics)?;
+        if !eparams.is_empty() {
+            return self.err("impl に Capability 引数は指定できません", d.span);
+        }
+        let (trait_id, arity) = self.lookup_trait_def_ctx(
+            d.trait_ctx,
+            d.trait_module.as_deref(),
+            &d.trait_name,
+            d.span,
+        )?;
+        if self.trait_is_cap.get(&trait_id).copied().unwrap_or(false) {
+            return self.err(
+                format!(
+                    "{} は capability のため impl できません（'with {} {{ ... }} in {{ ... }}' でハンドラを提供してください）",
+                    d.trait_name, d.trait_name
+                ),
+                d.span,
+            );
+        }
+        if d.trait_args.len() != arity {
+            return self.err(
+                format!("トレイト {} の型引数数が一致しません", d.trait_name),
+                d.span,
+            );
+        }
+        let mut trait_args = Vec::with_capacity(d.trait_args.len());
+        for ta in &d.trait_args {
+            trait_args.push(self.lower_type(ta)?);
+        }
+        let target_ty = self.lower_type(&d.target_ty)?;
+        let mut methods = Vec::with_capacity(d.methods.len());
+        for m in &d.methods {
+            self.push_scope();
+            let self_local = self.bind_local(m.self_param.clone(), m.self_ctx, false);
+            let mut params = Vec::with_capacity(m.params.len());
+            for (pname, pctx, pty) in &m.params {
+                let hty = self.lower_type(pty)?;
+                let pid = self.bind_local(pname.clone(), *pctx, false);
+                params.push(crate::HirParam {
+                    id: pid,
+                    name: pname.clone(),
+                    ty: hty,
+                    span: pty.span,
+                });
+            }
+            let ret = match &m.ret {
+                Some(r) => self.lower_type(r)?,
+                None => crate::HirType {
+                    kind: crate::HirTypeKind::Unit,
+                    span: m.span,
+                },
+            };
+            let effects = match &m.effects {
+                Some(es) => Some(self.lower_with_reqs(es)?),
+                None => None,
+            };
+            let body = self.lower_block(&m.body)?;
+            self.pop_scope();
+            methods.push(crate::HirImplMethod {
+                name: m.name.clone(),
+                self_local,
+                self_name: m.self_param.clone(),
+                params,
+                ret,
+                effects,
+                body,
+                span: m.span,
+            });
+        }
+        self.clear_generics();
+        Ok(crate::HirImpl {
+            module: self.cur_mod,
+            type_params: tparams,
+            trait_id,
+            trait_args,
+            target_ty,
+            methods,
+            span: d.span,
+        })
+    }
+
     fn new(
         sources: Vec<SourceFile>,
         std_mod_id: ModuleId,

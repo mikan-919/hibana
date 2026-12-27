@@ -123,6 +123,7 @@ impl<'a> Parser<'a> {
             macro_env: None,
             in_macro_def: self.in_macro_def,
             in_template_expansion: false,
+            raw_source: self.raw_source,
         };
         if probe.eat_punct("->") {
             return true;

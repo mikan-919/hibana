@@ -3,6 +3,7 @@
 //! `hibana` 単一バイナリだけあれば、事前学習コーパスを持たないどの LLM / エージェントでも
 //! CLI 上から `hibana instruction [topic...]` を叩いて文法・証明規則・ビルド手順を学び自走できる。
 
+use crate::instruction_lsp::TOPIC_LSP;
 use crate::instruction_sql::TOPIC_SQL;
 use hibana_span::{Error, R};
 
@@ -269,6 +270,7 @@ hibana のマクロはフロントエンドで衛生的に展開され、**展�
   - 主な構文カテゴリ: `Ident`, `Int`, `Float`, `String`, `Template`, `Atom`, `Expr`, `Block`, `Stmt`, `Type`, `Text`。
   - **`Atom` と `Expr` の使い分け**: `Atom` は二項演算子（`<`, `+` 等）を後続から消費しない 1 個の一次・後置式（式マクロ呼び出し `<h1 ...>...</h1>`・`<input ... />`・`<>...</>`、`{ expr }` ブロック式、リテラル、関数・UFCS チェーン等）にマッチし、`syn<Atom>` としてそのまま `$x` に展開できます。JSX の子要素や属性値のように空白・改行区切りで要素を並べる DSL には `Atom`（例: `children:Atom*`、`val:Atom`）を使うのが定石です。
 - `macro Name(Pattern) { quote { ... } }` の中で `$x`、`$x.field`、`${文字列や計算式}`、`$( ... )*` を使って構文木を組み立てます。
+- **LSP ホバー連携 (`///` + `quote { /// ... }`)**: `macro` 宣言直前の `///`（全体の説明）に加え、分岐ごとの `quote { ... }` 先頭に `/// 分岐説明（${x.field} 補間可）` を書くと、`hibana lsp` が呼び出し箇所ごとに実際に選ばれた分岐の説明をホバー表示します（実行時コストはゼロ）。
 - マクロ内で束縛した変数名は自動的に衛生マーク（`SyntaxContext`）で分離され、呼び出し側の同名変数を汚染・捕捉しません。
 
 ## 2. `.do()` を使う雛形（テンプレート）マクロ
@@ -664,6 +666,11 @@ pub const INSTRUCTION_TOPICS: &[InstructionTopic] = &[
         summary: "Linux ELF64 / Windows .exe / WASM (--exports) / JS extern FFI とビルドスクリプト",
         body: TOPIC_TARGETS,
     },
+    InstructionTopic {
+        slug: "lsp",
+        summary: "ゼロ依存 hibana lsp (.hb / .spec.hb / .sql 横断の即時証明・定義ジャンプ) と Zed 連携",
+        body: TOPIC_LSP,
+    },
 ];
 
 /// 指定されたトピック引数リストから説明書テキストを組み立てる。
@@ -706,6 +713,7 @@ pub fn render_instructions(args: &[String]) -> R<String> {
                     "std" | "lib" | "test" | "testing" => "stdlib",
                     "sql" | "db" | "sqlite" | "d1" => "sql",
                     "target" | "build" | "wasm" | "native" | "js" | "ffi" | "extern" => "targets",
+                    "lsp" | "ide" | "editor" | "zed" => "lsp",
                     other => other,
                 };
                 let Some(topic) = INSTRUCTION_TOPICS.iter().find(|t| t.slug == normalized) else {

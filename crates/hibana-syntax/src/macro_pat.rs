@@ -62,6 +62,7 @@ impl SynNode {
 pub struct SynValue {
     pub node: SynNode,
     pub toks: Rc<Vec<Token>>,
+    pub doc: Option<String>,
 }
 
 impl SynValue {
@@ -69,6 +70,7 @@ impl SynValue {
         SynValue {
             node,
             toks: self.toks.clone(),
+            doc: None,
         }
     }
 }
@@ -170,6 +172,9 @@ pub struct SyntaxRuleDef {
     pub pat: Pattern,
     pub fields: Vec<(String, bool)>,
     pub span: Span,
+    pub name_span: Span,
+    pub signature: String,
+    pub doc: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +198,10 @@ pub struct MacroDef {
     pub compiled: OnceCell<Block>,
     pub(crate) first: Firsts,
     pub span: Span,
+    pub name_span: Span,
+    pub signature: String,
+    pub doc: Option<String>,
+    pub source_text: Option<String>,
 }
 
 #[derive(Default)]
@@ -503,6 +512,9 @@ impl MacroGrammar {
                 pat,
                 fields,
                 span,
+                name_span: span,
+                signature: crate::doc::format_syntax_signature(name, pattern_tokens),
+                doc: None,
             },
         );
         Ok(())
@@ -547,8 +559,61 @@ impl MacroGrammar {
             compiled: OnceCell::new(),
             first: (Vec::new(), true),
             span,
+            name_span: span,
+            signature: crate::doc::format_macro_signature(name, pattern_tokens, target),
+            doc: None,
+            source_text: None,
         });
         Ok(())
+    }
+
+    /// モジュールの元ソース文字列を紐付け、`syntax` / `macro` 宣言の識別子スパンと `///` docstring を抽出する。
+    pub fn attach_module_source(&mut self, module_id: u32, src: &str) {
+        if src.is_empty() {
+            return;
+        }
+        for r in self.rules.values_mut() {
+            if r.module_id == module_id {
+                r.name_span = crate::doc::find_ident_span_in_source(src, r.span, &r.local_name);
+                r.doc = crate::doc::extract_leading_doc_comment(src, r.span.start.offset);
+            }
+        }
+        for m in &mut self.macros {
+            if m.module_id == module_id {
+                m.name_span = crate::doc::find_ident_span_in_source(src, m.span, &m.local_name);
+                m.doc = crate::doc::extract_leading_doc_comment(src, m.span.start.offset);
+                m.source_text = Some(src.to_string());
+            }
+        }
+    }
+
+    /// 登録済みの全 `syntax` / `macro` 宣言の IDE 用メタデータを返す。
+    pub fn export_doc_defs(&self) -> Vec<crate::doc::MacroDocDef> {
+        let mut out = Vec::with_capacity(self.rules.len() + self.macros.len());
+        for r in self.rules.values() {
+            out.push(crate::doc::MacroDocDef {
+                module_id: r.module_id,
+                is_syntax: true,
+                name: r.local_name.clone(),
+                name_span: r.name_span,
+                full_span: r.span,
+                signature: r.signature.clone(),
+                doc: r.doc.clone(),
+            });
+        }
+        for m in &self.macros {
+            out.push(crate::doc::MacroDocDef {
+                module_id: m.module_id,
+                is_syntax: false,
+                name: m.local_name.clone(),
+                name_span: m.name_span,
+                full_span: m.span,
+                signature: m.signature.clone(),
+                doc: m.doc.clone(),
+            });
+        }
+        out.sort_by_key(|d| (d.full_span.source.0, d.full_span.start.offset));
+        out
     }
 
     pub fn validate_all(&mut self) -> R<()> {

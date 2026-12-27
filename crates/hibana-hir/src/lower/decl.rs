@@ -5,13 +5,13 @@ use crate::loader::LoadedModule;
 use crate::{
     AssocOwner, BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT,
     BUILTIN_STDERR_TRAIT, BinaryOp, BuiltinCall, ENTRY_MODULE, HirBlock, HirEffectParam, HirEnum,
-    HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirImpl, HirImplMethod, HirModuleInfo,
-    HirParam, HirProgram, HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType,
-    HirTypeAlias, HirTypeKind, HirTypeParam, HirVariant,
+    HirExpr, HirExprKind, HirExternFn, HirExternFnId, HirFn, HirModuleInfo, HirParam, HirProgram,
+    HirStruct, HirTrait, HirTraitBound, HirTraitMethod, HirType, HirTypeAlias, HirTypeKind,
+    HirTypeParam, HirVariant,
 };
 use hibana_span::{R, Span};
 use hibana_syntax::lexer::SyntaxContext;
-use hibana_syntax::{GenericKind, GenericParam, ImplDecl, Item, TraitBound};
+use hibana_syntax::{GenericKind, GenericParam, Item, TraitBound};
 use std::collections::HashSet;
 
 impl LowerCtx {
@@ -188,8 +188,11 @@ impl LowerCtx {
             .iter()
             .map(|m| HirModuleInfo {
                 id: m.id,
+                source_id: m.source_id,
                 display_prefix: m.display_prefix.clone(),
                 is_spec_only: m.is_spec_only,
+                is_sql_module: m.is_sql_module,
+                is_builtin_lib: m.is_builtin_lib,
             })
             .collect();
 
@@ -687,6 +690,10 @@ impl LowerCtx {
             tests,
             verifies,
             visible_fns,
+            use_links: Vec::new(),
+            source_texts: std::collections::HashMap::new(),
+            macro_defs: Vec::new(),
+            macro_traces: Vec::new(),
             option_enum: self.option_enum.expect("std::Option present"),
             result_enum: self.result_enum.expect("std::Result present"),
             eq_trait: self.eq_trait,
@@ -808,88 +815,6 @@ impl LowerCtx {
             trait_id,
             type_args: targs,
             span: b.span,
-        })
-    }
-
-    pub(crate) fn lower_impl(&mut self, d: &ImplDecl) -> R<HirImpl> {
-        let (tparams, eparams) = self.enter_generics(&d.generics)?;
-        if !eparams.is_empty() {
-            return self.err("impl に Capability 引数は指定できません", d.span);
-        }
-        let (trait_id, arity) = self.lookup_trait_def_ctx(
-            d.trait_ctx,
-            d.trait_module.as_deref(),
-            &d.trait_name,
-            d.span,
-        )?;
-        if self.trait_is_cap.get(&trait_id).copied().unwrap_or(false) {
-            return self.err(
-                format!(
-                    "{} は capability のため impl できません（'with {} {{ ... }} in {{ ... }}' でハンドラを提供してください）",
-                    d.trait_name, d.trait_name
-                ),
-                d.span,
-            );
-        }
-        if d.trait_args.len() != arity {
-            return self.err(
-                format!("トレイト {} の型引数数が一致しません", d.trait_name),
-                d.span,
-            );
-        }
-        let mut trait_args = Vec::with_capacity(d.trait_args.len());
-        for ta in &d.trait_args {
-            trait_args.push(self.lower_type(ta)?);
-        }
-        let target_ty = self.lower_type(&d.target_ty)?;
-        let mut methods = Vec::with_capacity(d.methods.len());
-        for m in &d.methods {
-            self.push_scope();
-            let self_local = self.bind_local(m.self_param.clone(), m.self_ctx, false);
-            let mut params = Vec::with_capacity(m.params.len());
-            for (pname, pctx, pty) in &m.params {
-                let hty = self.lower_type(pty)?;
-                let pid = self.bind_local(pname.clone(), *pctx, false);
-                params.push(HirParam {
-                    id: pid,
-                    name: pname.clone(),
-                    ty: hty,
-                    span: pty.span,
-                });
-            }
-            let ret = match &m.ret {
-                Some(r) => self.lower_type(r)?,
-                None => HirType {
-                    kind: HirTypeKind::Unit,
-                    span: m.span,
-                },
-            };
-            let effects = match &m.effects {
-                Some(es) => Some(self.lower_with_reqs(es)?),
-                None => None,
-            };
-            let body = self.lower_block(&m.body)?;
-            self.pop_scope();
-            methods.push(HirImplMethod {
-                name: m.name.clone(),
-                self_local,
-                self_name: m.self_param.clone(),
-                params,
-                ret,
-                effects,
-                body,
-                span: m.span,
-            });
-        }
-        self.clear_generics();
-        Ok(HirImpl {
-            module: self.cur_mod,
-            type_params: tparams,
-            trait_id,
-            trait_args,
-            target_ty,
-            methods,
-            span: d.span,
         })
     }
 }

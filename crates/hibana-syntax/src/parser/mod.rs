@@ -27,6 +27,8 @@ pub struct MacroEnv<'a> {
     pub depth: usize,
     /// 現在のパース対象モジュール ID。
     pub current_mod: u32,
+    /// IDE / LSP 向けのマクロ呼び出し・分岐 docstring トレース出力先。
+    pub traces: Option<&'a std::cell::RefCell<Vec<crate::doc::MacroExpansionTrace>>>,
 }
 
 pub fn parse_tokens(tokens: &[Token]) -> R<Program> {
@@ -101,9 +103,22 @@ pub(crate) fn parse_body_tokens(
     in_macro_def: bool,
     in_template_expansion: bool,
 ) -> R<crate::ast::Block> {
+    parse_body_tokens_with_source(tokens, macro_env, in_macro_def, in_template_expansion, None)
+}
+
+pub(crate) fn parse_body_tokens_with_source<'a>(
+    tokens: &[Token],
+    macro_env: Option<&'a MacroEnv<'a>>,
+    in_macro_def: bool,
+    in_template_expansion: bool,
+    raw_source: Option<&'a str>,
+) -> R<crate::ast::Block> {
     let mut p = Parser::new(tokens.to_vec(), macro_env);
     p.in_macro_def = in_macro_def;
     p.in_template_expansion = in_template_expansion;
+    if raw_source.is_some() {
+        p.raw_source = raw_source;
+    }
     p.parse_naked_block()
 }
 
@@ -114,10 +129,16 @@ pub(crate) struct Parser<'a> {
     pub(crate) macro_env: Option<&'a MacroEnv<'a>>,
     pub(crate) in_macro_def: bool,
     pub(crate) in_template_expansion: bool,
+    pub(crate) raw_source: Option<&'a str>,
 }
 
 impl<'a> Parser<'a> {
     pub(crate) fn new(tokens: Vec<Token>, macro_env: Option<&'a MacroEnv<'a>>) -> Self {
+        let raw_source = macro_env.and_then(|env| {
+            tokens
+                .first()
+                .and_then(|t| env.sources.get(&t.span.source).copied())
+        });
         Self {
             tokens: Rc::new(tokens),
             pos: 0,
@@ -125,6 +146,7 @@ impl<'a> Parser<'a> {
             macro_env,
             in_macro_def: false,
             in_template_expansion: false,
+            raw_source,
         }
     }
 

@@ -1,0 +1,12 @@
+id = "hibana"
+name = "Hibana"
+description = "Hibana language support and zero-dependency formal verification / SQL LSP (hibana lsp)"
+version = "0.6.1"
+schema_version = 1
+authors = ["mikan-919"]
+repository = "https://github.com/mikan-919/hibana"
+
+[language_servers.hibana-lsp]
+name = "Hibana LSP"
+languages = ["Hibana", "SQL"]
+opt_in_languages = ["SQL"]

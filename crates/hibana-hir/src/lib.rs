@@ -1,9 +1,10 @@
 //! HIR（High-level Intermediate Representation）：
 //! マルチモジュール `use` 解決・`pub` 可視性検査・ジェネリック引数解決・糖衣除去済みの中間表現。
 
-use hibana_span::{R, SourceFile, Span};
-pub use hibana_syntax::{BinaryOp, UnaryOp};
-use std::path::Path;
+use hibana_span::{R, SourceFile, SourceId, Span};
+pub use hibana_syntax::{BinaryOp, MacroDocDef, MacroExpansionTrace, UnaryOp};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 mod loader;
 mod loader_expand;
@@ -15,6 +16,10 @@ mod stdlib_crypto;
 mod stdlib_http;
 mod stdlib_sql;
 mod stdlib_url;
+pub mod vfs;
+
+pub use sql::{SqlIdeToken, SqlIdeTokenKind, lex_sql_for_ide};
+pub use vfs::{FileOverlays, normalize_path};
 
 /// 単一の Surface AST を名前解決・脱糖して HIR へ変換する（インメモリ単一ファイル用、`use std` は自動利用可能）。
 pub fn lower_program(surface: &hibana_syntax::Program) -> R<HirProgram> {
@@ -29,6 +34,15 @@ pub fn load_and_lower(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram>
 /// エントリファイルパスを指定して全モジュール（自動発見される `.spec.hb` コンパニオンを含む）を読み込み、HIR へ変換する。
 pub fn load_and_lower_file(entry_path: &Path, entry_src: &str) -> R<HirProgram> {
     loader::load_and_lower_path(entry_path, entry_src)
+}
+
+/// 未保存バッファのオーバーレイ表を優先参照してエントリファイルから全モジュールを読み込み、HIR へ変換する。
+pub fn load_and_lower_file_with_overlays(
+    entry_path: &Path,
+    entry_src: &str,
+    overlays: &FileOverlays,
+) -> R<HirProgram> {
+    loader::load_and_lower_path_with_overlays(entry_path, entry_src, overlays)
 }
 
 /// コンパイラ内蔵ランタイムモジュール文字列を `is_builtin_lib = true` として HIR へ変換する。
@@ -102,6 +116,14 @@ pub struct HirProgram {
     pub verifies: Vec<HirVerify>,
     /// 各モジュールで可視な関数（UFCS 自由関数解決用）: `(ModuleId, 関数名) -> Vec<HirFnId>`。
     pub visible_fns: Vec<(ModuleId, String, Vec<HirFnId>)>,
+    /// `use` 宣言の解決結果 `(呼び出し元モジュール, use 宣言 Span, 参照先モジュール)`。
+    pub use_links: Vec<(ModuleId, Span, ModuleId)>,
+    /// 各ソースファイルの元テキスト（IDE の `///` 抽出・識別子スパン精密化用）。
+    pub source_texts: HashMap<SourceId, String>,
+    /// `syntax` / `macro` 宣言の IDE 用メタデータ一覧。
+    pub macro_defs: Vec<MacroDocDef>,
+    /// ユーザーコード上のマクロ呼び出し展開トレース一覧（`quote { /// ... }` 分岐 docstring 含む）。
+    pub macro_traces: Vec<MacroExpansionTrace>,
     /// 組み込み標準ライブラリの `Option<T>` と `Result<T, E>` の EnumId。
     pub option_enum: HirEnumId,
     pub result_enum: HirEnumId,
@@ -117,10 +139,30 @@ pub struct HirProgram {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirModuleInfo {
     pub id: ModuleId,
+    pub source_id: SourceId,
     /// エントリモジュールは `""`、`std` は `"std"`、`support/math.hb` は `"math"`。
     pub display_prefix: String,
     /// `.spec.hb` 仕様専用モジュールかどうか。
     pub is_spec_only: bool,
+    /// `.sql` モジュール由来かどうか。
+    pub is_sql_module: bool,
+    /// 組み込み標準ライブラリかどうか。
+    pub is_builtin_lib: bool,
+}
+
+impl HirProgram {
+    /// このプログラムのコンパイルに関与した全実ファイルパス一覧を返す。
+    pub fn loaded_file_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for sf in &self.sources {
+            if let Some(p) = &sf.path
+                && !out.contains(p)
+            {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -11,11 +11,29 @@ impl<'a> Parser<'a> {
             return Err(Error::new("quote はマクロ本体の中でだけ使える").at(start));
         }
         self.bump();
-        self.expect_punct("{")?;
+        let open_tok = self.cur().clone();
+        let open_sp = self.expect_punct("{")?;
+        let next_off = self.cur().span.start.offset;
+        let doc = if let Some(src) = self.raw_source.or_else(|| self.source_text(open_sp.source))
+            && let Some(raw_doc) =
+                crate::doc::extract_quote_inner_doc(src, open_sp.end.offset, next_off)
+        {
+            let doc_expr = if raw_doc.contains("${") {
+                self.parse_quote_interpolated_str(&raw_doc, &open_tok)?
+            } else {
+                Expr {
+                    kind: ExprKind::Str(raw_doc),
+                    span: open_sp,
+                }
+            };
+            Some(Box::new(doc_expr))
+        } else {
+            None
+        };
         let items = self.parse_quote_body("}")?;
         let end = self.prev_span();
         Ok(Expr {
-            kind: ExprKind::Quote(items),
+            kind: ExprKind::Quote { doc, items },
             span: start.merge(end),
         })
     }
@@ -212,7 +230,7 @@ fn expr_has_ret(e: &Expr) -> bool {
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
         | ExprKind::Path(..)
-        | ExprKind::Quote(_) => false,
+        | ExprKind::Quote { .. } => false,
         ExprKind::Template(parts) => parts.iter().any(|p| match p {
             TemplatePart::Lit(_) => false,
             TemplatePart::Expr(x) => expr_has_ret(x),

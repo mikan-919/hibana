@@ -363,7 +363,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Exit(inner) => HirExprKind::Exit(Box::new(self.lower_expr(inner)?)),
-            ExprKind::Quote(_) => {
+            ExprKind::Quote { .. } => {
                 return self.err("quote はマクロ本体の中でだけ使える", span);
             }
         };

@@ -3,6 +3,7 @@
 use hibana_span::{R, SourceId};
 
 pub mod ast;
+pub mod doc;
 pub mod fmt;
 pub mod lexer;
 pub mod macro_check;
@@ -19,6 +20,7 @@ pub use ast::{
     TraitBound, TraitDecl, TraitMethodDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp,
     UseDecl, UseSelection, VerifyDecl, WithOpArm, WithProvision, WithReq,
 };
+pub use doc::{MacroDocDef, MacroExpansionTrace};
 
 /// ソース文字列を構文解析し、不変の Surface AST を返す（`SourceId(0)`）。
 pub fn parse(src: &str) -> R<Program> {

@@ -6,17 +6,18 @@ use crate::stdlib_crypto::STD_CRYPTO_SOURCE;
 use crate::stdlib_http::STD_HTTP_SOURCE;
 use crate::stdlib_sql::STD_SQL_SOURCE;
 use crate::stdlib_url::STD_URL_SOURCE;
+use crate::vfs::{FileOverlays, normalize_path, vfs_is_file, vfs_read_to_string, vfs_resolve_file};
 use crate::{ENTRY_MODULE, HirProgram, ModuleId};
 use hibana_span::{Error, R, SourceFile, SourceId, Span};
 use hibana_syntax::lexer::{Token, lex_text_apostrophes, lex_with_origin};
 use hibana_syntax::parser::scan_module_header;
 use hibana_syntax::{Item, Program, UseDecl};
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(crate) struct LoadedModule {
     pub id: ModuleId,
+    pub source_id: SourceId,
     pub display_prefix: String,
     pub is_builtin_lib: bool,
     pub is_spec_only: bool,
@@ -91,40 +92,38 @@ pub(crate) enum ModuleKey {
 }
 
 pub fn load_and_lower_ast(entry_ast: &Program, base_dir: Option<&Path>) -> R<HirProgram> {
-    let mut loader = ModuleLoader::new(base_dir);
+    let empty = FileOverlays::new();
+    let mut loader = ModuleLoader::new(base_dir, empty);
     loader.register_entry_ast(entry_ast.clone())?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub fn load_and_lower_str(entry_src: &str, base_dir: Option<&Path>) -> R<HirProgram> {
-    let mut loader = ModuleLoader::new(base_dir);
-    loader.register_entry_src(entry_src, false, false, String::new())?;
+    let empty = FileOverlays::new();
+    let mut loader = ModuleLoader::new(base_dir, empty);
+    loader.register_entry_src(entry_src, false, false, String::new(), None)?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> {
-    let base_dir = entry_path.parent();
-    let canonical_opt = fs::canonicalize(entry_path).ok();
+    let empty = FileOverlays::new();
+    load_and_lower_path_with_overlays(entry_path, entry_src, &empty)
+}
+
+pub fn load_and_lower_path_with_overlays(
+    entry_path: &Path,
+    entry_src: &str,
+    overlays: &FileOverlays,
+) -> R<HirProgram> {
+    let norm_entry = normalize_path(entry_path);
+    let base_dir = norm_entry.parent().or_else(|| entry_path.parent());
+    let canonical_opt = Some(norm_entry.clone());
     let file_name = entry_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -135,16 +134,18 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
         let dir = base_dir.unwrap_or_else(|| Path::new("."));
         let hb_cand = dir.join(format!("{stem}.hb"));
         let sql_cand = dir.join(format!("{stem}.sql"));
-        if hb_cand.is_file() && sql_cand.is_file() {
+        let hb_is_file = vfs_is_file(&hb_cand, overlays);
+        let sql_is_file = vfs_is_file(&sql_cand, overlays);
+        if hb_is_file && sql_is_file {
             return Err(Error::new(format!(
                 "モジュール '{stem}' に対して .hb と .sql の両方が存在します"
             )));
         }
-        let impl_candidate = if hb_cand.is_file() { hb_cand } else { sql_cand };
-        if let Ok(impl_canon) = fs::canonicalize(&impl_candidate)
-            && let Ok(impl_src) = fs::read_to_string(&impl_canon)
+        let impl_candidate = if hb_is_file { hb_cand } else { sql_cand };
+        if let Some(impl_canon) = vfs_resolve_file(&impl_candidate, overlays)
+            && let Ok(impl_src) = vfs_read_to_string(&impl_canon, overlays)
         {
-            let mut loader = ModuleLoader::new(impl_canon.parent());
+            let mut loader = ModuleLoader::new(impl_canon.parent(), overlays.clone());
             let impl_fname = impl_canon
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -153,7 +154,13 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
             if impl_fname.ends_with(".sql") {
                 loader.register_entry_sql(&impl_canon, &impl_src, impl_fname)?;
             } else {
-                loader.register_entry_src(&impl_src, false, false, impl_fname)?;
+                loader.register_entry_src(
+                    &impl_src,
+                    false,
+                    false,
+                    impl_fname,
+                    Some(impl_canon.clone()),
+                )?;
             }
             loader
                 .by_key
@@ -168,40 +175,32 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
                 entry_src,
                 base_dir,
             )?;
-            let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-                loader.expand_all()?;
-            return crate::lower::lower_modules(
-                sources,
-                modules,
-                std_mod_id,
-                std_collections_mod_id,
-                resolved_uses,
-            );
+            let bundle = loader.expand_all()?;
+            return crate::lower::lower_modules(bundle);
         }
 
-        let mut loader = ModuleLoader::new(base_dir);
-        loader.register_entry_src(entry_src, false, true, file_name)?;
+        let mut loader = ModuleLoader::new(base_dir, overlays.clone());
+        loader.register_entry_src(entry_src, false, true, file_name, canonical_opt.clone())?;
         if let Some(c) = canonical_opt {
             loader.by_key.insert(ModuleKey::File(c), ENTRY_MODULE);
         }
         loader.load_builtins()?;
         loader.discover_from(ENTRY_MODULE, base_dir.map(Path::to_path_buf))?;
-        let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-            loader.expand_all()?;
-        return crate::lower::lower_modules(
-            sources,
-            modules,
-            std_mod_id,
-            std_collections_mod_id,
-            resolved_uses,
-        );
+        let bundle = loader.expand_all()?;
+        return crate::lower::lower_modules(bundle);
     }
 
-    let mut loader = ModuleLoader::new(base_dir);
+    let mut loader = ModuleLoader::new(base_dir, overlays.clone());
     if file_name.ends_with(".sql") {
-        loader.register_entry_sql(entry_path, entry_src, file_name.clone())?;
+        loader.register_entry_sql(&norm_entry, entry_src, file_name.clone())?;
     } else {
-        loader.register_entry_src(entry_src, false, false, String::new())?;
+        loader.register_entry_src(
+            entry_src,
+            false,
+            false,
+            String::new(),
+            canonical_opt.clone(),
+        )?;
     }
     if let Some(c) = &canonical_opt {
         loader
@@ -221,35 +220,22 @@ pub fn load_and_lower_path(entry_path: &Path, entry_src: &str) -> R<HirProgram> 
             .unwrap_or_else(|| Path::new("."));
         loader.try_attach_companion_spec(ENTRY_MODULE, stem, dir)?;
     }
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub fn load_and_lower_builtin_runtime_str(entry_src: &str) -> R<HirProgram> {
-    let mut loader = ModuleLoader::new(None);
-    loader.register_entry_src(entry_src, true, false, String::new())?;
+    let mut loader = ModuleLoader::new(None, FileOverlays::new());
+    loader.register_entry_src(entry_src, true, false, String::new(), None)?;
     loader.load_builtins()?;
     loader.discover_from(ENTRY_MODULE, None)?;
-    let (sources, modules, std_mod_id, std_collections_mod_id, resolved_uses) =
-        loader.expand_all()?;
-    crate::lower::lower_modules(
-        sources,
-        modules,
-        std_mod_id,
-        std_collections_mod_id,
-        resolved_uses,
-    )
+    let bundle = loader.expand_all()?;
+    crate::lower::lower_modules(bundle)
 }
 
 pub(crate) struct ModuleLoader {
     pub(crate) root_dir: Option<PathBuf>,
+    pub(crate) overlays: FileOverlays,
     pub(crate) sources: Vec<SourceFile>,
     pub(crate) staged: Vec<StagedModule>,
     pub(crate) by_key: HashMap<ModuleKey, ModuleId>,
@@ -265,9 +251,10 @@ pub(crate) struct ModuleLoader {
 type ScannedHeader = (Vec<Token>, Option<Vec<Token>>, Vec<UseDecl>, Vec<Item>);
 
 impl ModuleLoader {
-    fn new(base_dir: Option<&Path>) -> Self {
+    fn new(base_dir: Option<&Path>, overlays: FileOverlays) -> Self {
         Self {
             root_dir: base_dir.map(Path::to_path_buf),
+            overlays,
             sources: Vec::new(),
             staged: Vec::new(),
             by_key: HashMap::new(),
@@ -305,12 +292,14 @@ impl ModuleLoader {
         is_builtin_lib: bool,
         is_spec_only: bool,
         source_name: String,
+        source_path: Option<PathBuf>,
     ) -> R<()> {
         let sid = SourceId(0);
         let mid = ENTRY_MODULE;
         self.sources.push(SourceFile {
             id: sid,
             name: source_name,
+            path: source_path,
         });
         let (tokens, alt_tokens, header_uses, header_macros) = self.lex_and_scan(src, sid, mid)?;
         self.staged.push(StagedModule {
@@ -337,6 +326,7 @@ impl ModuleLoader {
         self.sources.push(SourceFile {
             id: sid,
             name: String::new(),
+            path: None,
         });
         self.staged.push(StagedModule::from_preparsed(
             ENTRY_MODULE,
@@ -353,14 +343,22 @@ impl ModuleLoader {
         self.sources.push(SourceFile {
             id: SourceId(0),
             name: String::new(),
+            path: None,
         });
         let sql_sid = SourceId(self.sources.len() as u32);
         self.sources.push(SourceFile {
             id: sql_sid,
             name: source_name,
+            path: Some(normalize_path(path)),
         });
-        let ast =
-            crate::sql::compile_sql_module(path, src, ENTRY_MODULE, sql_sid, &mut self.sources)?;
+        let ast = crate::sql::compile_sql_module(
+            path,
+            src,
+            ENTRY_MODULE,
+            sql_sid,
+            &mut self.sources,
+            &self.overlays,
+        )?;
         self.staged.push(StagedModule::from_preparsed(
             ENTRY_MODULE,
             sql_sid,
@@ -411,6 +409,7 @@ impl ModuleLoader {
         self.sources.push(SourceFile {
             id: sid,
             name: file_name.into(),
+            path: None,
         });
         let (tokens, alt_tokens, header_uses, header_macros) = self
             .lex_and_scan(src, sid, mid)
@@ -445,7 +444,7 @@ impl ModuleLoader {
         }
         let spec_file_name = format!("{stem}.spec.hb");
         let spec_path = dir.join(&spec_file_name);
-        let Ok(canonical) = fs::canonicalize(&spec_path) else {
+        let Some(canonical) = vfs_resolve_file(&spec_path, &self.overlays) else {
             return Ok(());
         };
         if self
@@ -454,7 +453,7 @@ impl ModuleLoader {
         {
             return Ok(());
         }
-        let text = fs::read_to_string(&canonical).map_err(|e| {
+        let text = vfs_read_to_string(&canonical, &self.overlays).map_err(|e| {
             Error::new(format!(
                 "仕様ファイルを読めません ({}): {e}",
                 canonical.display()
@@ -484,6 +483,7 @@ impl ModuleLoader {
         self.sources.push(SourceFile {
             id: sid,
             name: display_file.to_string(),
+            path: canonical.clone(),
         });
         let (tokens, alt_tokens, header_uses, header_macros) = self.lex_and_scan(text, sid, mid)?;
         self.staged.push(StagedModule {
@@ -635,8 +635,8 @@ impl ModuleLoader {
         if !caller_is_spec
             && path.len() >= 2
             && last_seg == "spec"
-            && !file_path.exists()
-            && !sql_file_path.exists()
+            && !vfs_is_file(&file_path, &self.overlays)
+            && !vfs_is_file(&sql_file_path, &self.overlays)
         {
             let mut dot_spec = base.to_path_buf();
             for seg in &path[..path.len() - 1] {
@@ -644,7 +644,7 @@ impl ModuleLoader {
             }
             let stem_name = path[path.len() - 2].clone();
             dot_spec.set_file_name(format!("{stem_name}.spec.hb"));
-            if dot_spec.exists() {
+            if vfs_is_file(&dot_spec, &self.overlays) {
                 return Err(Error::new(
                     "通常の .hb モジュールから .spec.hb 仕様ファイルを use することはできません",
                 )
@@ -653,8 +653,8 @@ impl ModuleLoader {
             }
         }
 
-        let hb_exists = file_path.is_file();
-        let sql_exists = sql_file_path.is_file();
+        let hb_exists = vfs_is_file(&file_path, &self.overlays);
+        let sql_exists = vfs_is_file(&sql_file_path, &self.overlays);
         if hb_exists && sql_exists {
             return Err(Error::new(format!(
                 "モジュール '{}' に対して .hb と .sql の両方が存在します",
@@ -669,7 +669,7 @@ impl ModuleLoader {
             &file_path
         };
 
-        let canonical = fs::canonicalize(chosen_path).map_err(|_| {
+        let canonical = vfs_resolve_file(chosen_path, &self.overlays).ok_or_else(|| {
             Error::new(format!("モジュールが見つかりません: {}", path.join("::")))
                 .at(span)
                 .with_sources(&self.sources)
@@ -710,7 +710,7 @@ impl ModuleLoader {
             .with_sources(&self.sources));
         }
 
-        let text = fs::read_to_string(&canonical).map_err(|e| {
+        let text = vfs_read_to_string(&canonical, &self.overlays).map_err(|e| {
             Error::new(format!("モジュールを読めません ({}): {e}", path.join("::")))
                 .at(span)
                 .with_sources(&self.sources)
@@ -725,10 +725,17 @@ impl ModuleLoader {
         self.sources.push(SourceFile {
             id: sid,
             name: display_file,
+            path: Some(canonical.clone()),
         });
         if target_is_sql {
-            let ast =
-                crate::sql::compile_sql_module(&canonical, &text, mid, sid, &mut self.sources)?;
+            let ast = crate::sql::compile_sql_module(
+                &canonical,
+                &text,
+                mid,
+                sid,
+                &mut self.sources,
+                &self.overlays,
+            )?;
             self.staged.push(StagedModule::from_preparsed(
                 mid,
                 sid,

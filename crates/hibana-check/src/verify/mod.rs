@@ -83,6 +83,75 @@ pub fn verify_hir_program(hir: &HirProgram) -> R<VerifyReport> {
     })
 }
 
+/// IDE / LSP 用: 最初の反例で停止せず、すべての `verify` ブロックを実行して全エラー・反例を収集する。
+pub fn verify_hir_collect_all_errors(hir: &HirProgram) -> (VerifyReport, Vec<hibana_span::Error>) {
+    let mut errors = Vec::new();
+    let has_spec_fns = hir.functions.iter().any(|f| f.is_spec_only);
+    if hir.verifies.is_empty() && !has_spec_fns {
+        return (VerifyReport::default(), errors);
+    }
+
+    if let Err(e) = check_overlapping_impls(hir) {
+        errors.push(e.with_sources(&hir.sources));
+        return (VerifyReport::default(), errors);
+    }
+    let mut cx = GlobalCtx::new(hir);
+    if let Err(e) = cx.infer_non_generic_effects() {
+        errors.push(e.with_sources(&hir.sources));
+        return (VerifyReport::default(), errors);
+    }
+
+    if let Err(e) = typecheck_spec_only_functions(&mut cx) {
+        errors.push(e.with_sources(&hir.sources));
+    }
+
+    let mut valid_verifies = Vec::new();
+    for v in &hir.verifies {
+        match typecheck_verify_block(&mut cx, v) {
+            Ok(()) => valid_verifies.push(v),
+            Err(e) => errors.push(e.with_sources(&hir.sources)),
+        }
+    }
+
+    let verify_opts = CheckOptions::default();
+    while let Some(job) = cx.worklist.pop() {
+        if let Err(e) = process_mono_job(&mut cx, job, &verify_opts) {
+            errors.push(e.with_sources(&hir.sources));
+        }
+    }
+
+    if !errors.is_empty() {
+        return (VerifyReport::default(), errors);
+    }
+
+    if let Err(e) = verify_lemma_dag_and_termination(&mut cx) {
+        errors.push(e.with_sources(&hir.sources));
+        return (VerifyReport::default(), errors);
+    }
+
+    let mut proven_lemmas: HashMap<HirFnId, LemmaSummary> = HashMap::new();
+    if let Err(e) = prove_and_register_lemmas(&mut cx, &mut proven_lemmas) {
+        errors.push(e.with_sources(&hir.sources));
+        return (VerifyReport::default(), errors);
+    }
+
+    let mut names = Vec::with_capacity(valid_verifies.len());
+    for v in valid_verifies {
+        match prove_single_verify(&mut cx, v, &proven_lemmas) {
+            Ok(()) => names.push(v.name.clone()),
+            Err(e) => errors.push(e.with_sources(&hir.sources)),
+        }
+    }
+
+    (
+        VerifyReport {
+            verified_count: names.len(),
+            names,
+        },
+        errors,
+    )
+}
+
 fn typecheck_spec_only_functions(cx: &mut GlobalCtx<'_>) -> R<()> {
     let spec_fns: Vec<&HirFn> = cx.hir.functions.iter().filter(|f| f.is_spec_only).collect();
     for f in spec_fns {

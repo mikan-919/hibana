@@ -1,0 +1,18 @@
+[package]
+name = "zed-hibana"
+version = "0.6.1"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+[profile.dev]
+incremental = false
+
+[profile.release]
+incremental = false
+

@@ -34,6 +34,7 @@ impl<'a> Parser<'a> {
                     sources: env.sources,
                     depth: env.depth + 1,
                     current_mod: env.current_mod,
+                    traces: env.traces,
                 };
                 let sub_prog = super::parse_tokens_with_macros(&expanded_toks, Some(&sub_env))?;
                 uses.extend(sub_prog.uses);

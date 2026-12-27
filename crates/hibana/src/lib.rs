@@ -4,7 +4,9 @@
 
 pub mod build_host;
 pub mod instruction;
+mod instruction_lsp;
 mod instruction_sql;
+pub mod lsp;
 mod native_http;
 pub mod net;
 pub mod wasm_boundary;

@@ -5,16 +5,20 @@ use crate::loader::{LoadedModule, ModuleLoader};
 use hibana_span::{R, SourceFile, SourceId};
 use hibana_syntax::macro_pat::{MacroGrammar, MacroUseEntry};
 use hibana_syntax::parser::{MacroEnv, parse_tokens_with_macros};
-use hibana_syntax::{Item, Program, UseSelection};
+use hibana_syntax::{Item, MacroDocDef, MacroExpansionTrace, Program, UseSelection};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-pub(crate) type LoadedBundle = (
-    Vec<SourceFile>,
-    Vec<LoadedModule>,
-    ModuleId,
-    ModuleId,
-    HashMap<(ModuleId, usize), ModuleId>,
-);
+pub(crate) struct LoadedBundle {
+    pub(crate) sources: Vec<SourceFile>,
+    pub(crate) source_texts: HashMap<SourceId, String>,
+    pub(crate) modules: Vec<LoadedModule>,
+    pub(crate) std_mod_id: ModuleId,
+    pub(crate) std_collections_mod_id: ModuleId,
+    pub(crate) resolved_uses: HashMap<(ModuleId, usize), ModuleId>,
+    pub(crate) macro_defs: Vec<MacroDocDef>,
+    pub(crate) macro_traces: Vec<MacroExpansionTrace>,
+}
 
 impl ModuleLoader {
     pub(crate) fn expand_all(mut self) -> R<LoadedBundle> {
@@ -74,11 +78,13 @@ impl ModuleLoader {
                     _ => {}
                 }
             }
+            grammar.attach_module_source(sm.id.0, &sm.text);
         }
         grammar
             .validate_all()
             .map_err(|e| e.with_sources(&self.sources))?;
 
+        let traces_cell: RefCell<Vec<MacroExpansionTrace>> = RefCell::new(Vec::new());
         let source_texts: HashMap<SourceId, &str> = self
             .staged
             .iter()
@@ -91,15 +97,20 @@ impl ModuleLoader {
                 expanded_asts.push(pre.clone());
                 continue;
             }
+            let trace_ref = (!sm.is_builtin_lib).then_some(&traces_cell);
             let env = MacroEnv {
                 grammar: &grammar,
                 sources: &source_texts,
                 depth: 0,
                 current_mod: sm.id.0,
+                traces: trace_ref,
             };
             let ast = match parse_tokens_with_macros(&sm.tokens, Some(&env)) {
                 Ok(prog) => prog,
                 Err(primary_err) => {
+                    traces_cell
+                        .borrow_mut()
+                        .retain(|t| t.call_head_span.source != sm.source_id);
                     if let Some(alt_toks) = &sm.alt_tokens
                         && let Ok(prog) = parse_tokens_with_macros(alt_toks, Some(&env))
                     {
@@ -116,6 +127,7 @@ impl ModuleLoader {
         for (sm, ast) in self.staged.iter().zip(expanded_asts) {
             modules.push(LoadedModule {
                 id: sm.id,
+                source_id: sm.source_id,
                 display_prefix: sm.display_prefix.clone(),
                 is_builtin_lib: sm.is_builtin_lib,
                 is_spec_only: sm.is_spec_only,
@@ -155,11 +167,13 @@ impl ModuleLoader {
                 .iter()
                 .map(|s| (s.source_id, s.text.as_str()))
                 .collect();
+            let trace_ref = (!sm.is_builtin_lib).then_some(&traces_cell);
             let env = MacroEnv {
                 grammar: &grammar,
                 sources: &source_texts,
                 depth: 0,
                 current_mod: sm.id.0,
+                traces: trace_ref,
             };
             let ast = if let Some(pre) = &sm.preparsed_ast {
                 pre.clone()
@@ -169,6 +183,7 @@ impl ModuleLoader {
             };
             modules.push(LoadedModule {
                 id: sm.id,
+                source_id: sm.source_id,
                 display_prefix: sm.display_prefix.clone(),
                 is_builtin_lib: sm.is_builtin_lib,
                 is_spec_only: sm.is_spec_only,
@@ -178,12 +193,24 @@ impl ModuleLoader {
             });
         }
 
-        Ok((
-            self.sources,
+        let owned_source_texts: HashMap<SourceId, String> = self
+            .staged
+            .into_iter()
+            .filter(|sm| !sm.is_builtin_lib && !sm.text.is_empty())
+            .map(|sm| (sm.source_id, sm.text))
+            .collect();
+        let macro_defs = grammar.export_doc_defs();
+        let macro_traces = traces_cell.into_inner();
+
+        Ok(LoadedBundle {
+            sources: self.sources,
+            source_texts: owned_source_texts,
             modules,
-            self.std_mod_id,
-            self.std_collections_mod_id,
-            self.resolved_uses,
-        ))
+            std_mod_id: self.std_mod_id,
+            std_collections_mod_id: self.std_collections_mod_id,
+            resolved_uses: self.resolved_uses,
+            macro_defs,
+            macro_traces,
+        })
     }
 }
