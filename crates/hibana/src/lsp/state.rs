@@ -157,20 +157,25 @@ impl WorkspaceState {
                         .insert(root.clone(), CompiledUnit { hir, ide });
                 }
                 Err(err) => {
-                    let mut ide = IdeAnalysis::default();
-                    ide.diagnostics.push(err);
                     self.deps_of_root
                         .entry(root.clone())
                         .or_default()
                         .insert(root.clone());
-                    let dummy_hir = empty_hir_placeholder(root);
-                    self.cached_units.insert(
-                        root.clone(),
-                        CompiledUnit {
-                            hir: dummy_hir,
-                            ide,
-                        },
-                    );
+                    if let Some(prev) = self.cached_units.get_mut(root) {
+                        // 入力途中の構文エラー時（例: `p.` 直後）も直前の有効なシンボル索引・補完辞書を保持する
+                        prev.ide.diagnostics = vec![err];
+                    } else {
+                        let mut ide = IdeAnalysis::default();
+                        ide.diagnostics.push(err);
+                        let dummy_hir = empty_hir_placeholder(root);
+                        self.cached_units.insert(
+                            root.clone(),
+                            CompiledUnit {
+                                hir: dummy_hir,
+                                ide,
+                            },
+                        );
+                    }
                 }
             }
         }

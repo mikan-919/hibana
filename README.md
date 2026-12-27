@@ -1,6 +1,6 @@
 # hibana
 
-hibana（v0.4）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数ソルバでコンパイル時に証明し、物理表現へアンボクシングします）、UFCS（統一関数呼び出し構文）、`trait` と分離された単相化ジェネリック `capability`（`with ... in` による代数的効果と色なし非同期）、クロージャを貫通する `?` / `? { ... }` / `try { ... }` エラー処理、単相化ジェネリクス、衛生構文拡張マクロ（`syntax` / `macro`）を備えます。
+hibana（v0.6）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（純 Rust の無限精度区間・線形整数算術・厳密有理数・文字列長ソルバと McCormick 包絡でコンパイル時に証明し、物理表現へアンボクシングします）、`verify` と `.spec.hb` によるゼロコスト形式検証と具体反例生成、中間コード生成ゼロの `.sql` 直接インポートと `CHECK` 細分化型変換（`std::sql::SqlDb`）、UFCS、`trait` と分離された単相化ジェネリック `capability`（`with ... in` と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロ、および `.hb` / `.spec.hb` / `.sql` を横断する内蔵 Language Server（`hibana lsp`）を備えます。
 
 単一の型付き中間表現（`Typed Core IR`）から、インタプリタ・JavaScript（ESM）・WebAssembly・x86-64 ネイティブ実行ファイル（外部リンカ不要の Linux 静的 ELF64 および Windows PE32+ `.exe`）の 4 系統すべてへ同一の意味論で出力します。
 
@@ -76,8 +76,10 @@ hibana instruction                       # AI エージェント向け Quickstar
 hibana instruction refine effects        # 必要なトピックだけ段階表示（all / --skill-md 対応）
 hibana examples/first.hb
 hibana check examples/first.hb
+hibana verify examples/first.hb
 hibana test tests/programs/stdlib/stdlib.hb
 hibana fmt examples/first.hb
+hibana lsp                              # .hb / .spec.hb / .sql 横断の内蔵 LSP サーバー (editors/zed-hibana 同梱)
 
 # マルチターゲットビルド（外部リンカ不要）
 hibana build examples/first.hb                                # ホスト OS ネイティブ実行ファイル
@@ -102,7 +104,7 @@ hibana build examples/first.hb -t wasm -o dist/app.wasm       # WebAssembly (+ -
 | `hibana-js` | `Typed Core IR` からの JavaScript (ESM) 生成器（色なし非同期の自動 `async`/`await` 降下、`Number`/`Uint8Array`/`BigInt` 出力分け） |
 | `hibana-wasm` | 純 Rust WebAssembly バイナリエンコーダおよび JS/TS 境界グルー生成器 |
 | `hibana-native` | Linear Scan レジスタ割り当て＋自己検算器を備えた純 Rust x86-64 機械語生成器（Linux 静的 ELF64 / Windows PE32+ `.exe` 直接出力） |
-| `hibana` | CLI（`run` / `check` / `build` / `test` / `fmt`）およびパイプライン統合 API |
+| `hibana` | CLI（`run` / `check` / `verify` / `build` / `test` / `fmt` / `lsp`）、ゼロ依存 HTTPS・LSP サーバー、およびパイプライン統合 API |
 
 ## ドキュメント
 

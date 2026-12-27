@@ -1,6 +1,6 @@
 # AGENTS.md
 
-hibana（v0.4）は外部サードパーティ依存ゼロの純 Rust（Rust 2024）で実装した静的型付け言語です。純 Rust 区間/LIA 証明器による細分化型と物理表現アンボクシング、UFCS、`trait` と分離された単相化ジェネリック `capability`（`with ... in` 代数的効果と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロを持ち、単一の `Typed Core IR` からインタプリタ・JavaScript・WebAssembly・x86-64 ネイティブ（Linux ELF64 / Windows PE32+ `.exe`）の 4 系統へ出力します。
+hibana（v0.6）は外部サードパーティ依存ゼロの純 Rust（Rust 2024）で実装した静的型付け言語です。純 Rust 区間/LIA/McCormick 証明器による細分化型と物理表現アンボクシング、`verify` と `.spec.hb` による全入力形式検証、コード生成ゼロの `.sql` 直接インポート（`CHECK` 細分化型変換と `std::sql::SqlDb`）、UFCS、`trait` と分離された単相化ジェネリック `capability`（`with ... in` 代数的効果と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロ、および内蔵 `hibana lsp` を持ち、単一の `Typed Core IR` からインタプリタ・JavaScript・WebAssembly・x86-64 ネイティブ（Linux ELF64 / Windows PE32+ `.exe`）の 4 系統へ出力します。
 
 言語仕様は `docs/spec.md`、パイプラインと `Typed Core IR` の設計不変条件は `docs/architecture.md` にあります。
 
@@ -23,6 +23,8 @@ nix develop -c cargo run -q -p hibana -- check <ファイル.hb...>
 nix develop -c cargo run -q -p hibana -- build <ファイル.hb> [-t <js|wasm|native|linux-x64|windows-x64>] [-o <出力先|->]
 nix develop -c cargo run -q -p hibana -- test <ファイル.hb...>
 nix develop -c cargo run -q -p hibana -- fmt <ファイル.hb...>
+nix develop -c cargo run -q -p hibana -- verify <パス...> [--strict]
+nix develop -c cargo run -q -p hibana -- lsp
 ```
 
 ## アーキテクチャ不変条件
