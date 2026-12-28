@@ -127,6 +127,7 @@ fn expr_may_perform_fail_op(e: &Expr, target_op: &EffectOpId) -> bool {
         | ExprKind::VecGet {
             vec: lhs,
             index: rhs,
+            ..
         }
         | ExprKind::VecPush {
             vec: lhs,
@@ -141,6 +142,7 @@ fn expr_may_perform_fail_op(e: &Expr, target_op: &EffectOpId) -> bool {
             vec: s,
             index: start,
             elem: end,
+            ..
         } => {
             expr_may_perform_fail_op(s, target_op)
                 || expr_may_perform_fail_op(start, target_op)

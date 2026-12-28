@@ -470,9 +470,51 @@ impl<'a> crate::decl::GlobalCtx<'a> {
                 method,
                 args,
                 ..
-            } if method == "len" && args.is_empty() => {
+            } => {
                 let inner = self.eval_refinement_pred(receiver, syms)?;
-                Ok(SymTerm::Len(Rc::new(inner)))
+                match (method.as_str(), args.as_slice()) {
+                    ("len", []) => Ok(SymTerm::Len(Rc::new(inner))),
+                    ("is_empty", []) => Ok(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::Len(Rc::new(inner)),
+                        SymTerm::Int(0),
+                    )),
+                    ("tag", []) => Ok(SymTerm::VariantTag(Rc::new(inner))),
+                    ("is", [arg]) => {
+                        let HirExprKind::Str(vname) = &arg.kind else {
+                            return self.err(
+                                "細分化型の .is(...) にはバリアント名の文字列リテラルが必要です",
+                                arg.span,
+                            );
+                        };
+                        Ok(SymTerm::cmp(
+                            CmpOp::Eq,
+                            SymTerm::VariantTag(Rc::new(inner)),
+                            SymTerm::Str(vname.as_str().into()),
+                        ))
+                    }
+                    ("is_some", []) => Ok(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(inner)),
+                        SymTerm::Str("Some".into()),
+                    )),
+                    ("is_none", []) => Ok(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(inner)),
+                        SymTerm::Str("None".into()),
+                    )),
+                    ("is_ok", []) => Ok(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(inner)),
+                        SymTerm::Str("Ok".into()),
+                    )),
+                    ("is_err", []) => Ok(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(inner)),
+                        SymTerm::Str("Err".into()),
+                    )),
+                    _ => self.err("細分化型の条件に書けないメソッド呼び出しです", expr.span),
+                }
             }
             HirExprKind::Field { base, field } => {
                 let inner = self.eval_refinement_pred(base, syms)?;
@@ -480,5 +522,182 @@ impl<'a> crate::decl::GlobalCtx<'a> {
             }
             _ => self.err("細分化型の条件に書けない式です", expr.span),
         }
+    }
+
+    /// 細分化型の束縛変数に対するバリアント名・フィールド名・メソッド参照を静的に検証する。
+    pub(crate) fn validate_refinement_base_access(
+        &self,
+        base_ty: &Ty,
+        binder: hibana_hir::HirLocalId,
+        expr: &hibana_hir::HirExpr,
+    ) -> hibana_span::R<()> {
+        use hibana_hir::{BinaryOp, HirExprKind};
+        let is_binder =
+            |e: &hibana_hir::HirExpr| matches!(&e.kind, HirExprKind::Local(id) if *id == binder);
+        match &expr.kind {
+            HirExprKind::Field { base, field } if is_binder(base) => match base_ty {
+                Ty::Struct(sid, _) => {
+                    let hst = self.structs_hir[sid];
+                    if !hst.fields.iter().any(|(n, _)| n == field) {
+                        return self.err(
+                            format!("構造体 {} にフィールド '{field}' はありません", hst.name),
+                            expr.span,
+                        );
+                    }
+                }
+                Ty::Enum(eid, _) => {
+                    let hen = self.enums_hir[eid];
+                    if !hen
+                        .variants
+                        .iter()
+                        .any(|v| v.fields.iter().any(|(n, _)| n == field))
+                    {
+                        return self.err(
+                            format!(
+                                "列挙型 {} のどのバリアントにもフィールド '{field}' はありません",
+                                hen.name
+                            ),
+                            expr.span,
+                        );
+                    }
+                }
+                _ => {
+                    return self.err(
+                        "細分化型のフィールド参照は struct または enum にのみ使えます",
+                        expr.span,
+                    );
+                }
+            },
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if is_binder(receiver) => match method.as_str() {
+                "tag" if args.is_empty() => {
+                    if !matches!(base_ty, Ty::Enum(..)) {
+                        return self.err(".tag() は列挙型にのみ使えます", expr.span);
+                    }
+                }
+                "is" if args.len() == 1 => {
+                    let Ty::Enum(eid, _) = base_ty else {
+                        return self.err(".is(...) は列挙型にのみ使えます", expr.span);
+                    };
+                    let HirExprKind::Str(vname) = &args[0].kind else {
+                        return self.err(
+                            "細分化型の .is(...) にはバリアント名の文字列リテラルが必要です",
+                            args[0].span,
+                        );
+                    };
+                    let hen = self.enums_hir[eid];
+                    if !hen.variants.iter().any(|v| v.name == *vname) {
+                        return self.err(
+                            format!("列挙型 {} にバリアント '{vname}' はありません", hen.name),
+                            args[0].span,
+                        );
+                    }
+                }
+                "is_some" | "is_none" if args.is_empty() => {
+                    let Ty::Enum(eid, _) = base_ty else {
+                        return self
+                            .err(format!(".{method}() は Option にのみ使えます"), expr.span);
+                    };
+                    let hen = self.enums_hir[eid];
+                    let want = if method == "is_some" { "Some" } else { "None" };
+                    if !hen.variants.iter().any(|v| v.name == want) {
+                        return self.err(
+                            format!("列挙型 {} にバリアント '{want}' はありません", hen.name),
+                            expr.span,
+                        );
+                    }
+                }
+                "is_ok" | "is_err" if args.is_empty() => {
+                    let Ty::Enum(eid, _) = base_ty else {
+                        return self
+                            .err(format!(".{method}() は Result にのみ使えます"), expr.span);
+                    };
+                    let hen = self.enums_hir[eid];
+                    let want = if method == "is_ok" { "Ok" } else { "Err" };
+                    if !hen.variants.iter().any(|v| v.name == want) {
+                        return self.err(
+                            format!("列挙型 {} にバリアント '{want}' はありません", hen.name),
+                            expr.span,
+                        );
+                    }
+                }
+                "len" | "is_empty" if args.is_empty() => {
+                    let ok = matches!(base_ty, Ty::Vec(_) | Ty::Str)
+                        || matches!(base_ty, Ty::Struct(sid, _) if self.is_len_collection_struct(*sid));
+                    if !ok {
+                        return self.err(
+                            format!(
+                                ".{method}() は Vec<T>, String, Set<T>, Map<K, V> にのみ使えます"
+                            ),
+                            expr.span,
+                        );
+                    }
+                }
+                _ => {}
+            },
+            HirExprKind::Binary {
+                op: BinaryOp::Eq | BinaryOp::Ne,
+                lhs,
+                rhs,
+            } => {
+                if let Ty::Enum(eid, _) = base_ty {
+                    let hen = self.enums_hir[eid];
+                    let check_tag_cmp = |tag_side: &hibana_hir::HirExpr,
+                                         lit_side: &hibana_hir::HirExpr|
+                     -> hibana_span::R<()> {
+                        if let HirExprKind::MethodCall {
+                            receiver,
+                            method,
+                            args,
+                            ..
+                        } = &tag_side.kind
+                            && method == "tag"
+                            && args.is_empty()
+                            && is_binder(receiver)
+                            && let HirExprKind::Str(vname) = &lit_side.kind
+                            && !hen.variants.iter().any(|v| v.name == *vname)
+                        {
+                            return self.err(
+                                format!("列挙型 {} にバリアント '{vname}' はありません", hen.name),
+                                lit_side.span,
+                            );
+                        }
+                        Ok(())
+                    };
+                    check_tag_cmp(lhs, rhs)?;
+                    check_tag_cmp(rhs, lhs)?;
+                }
+                self.validate_refinement_base_access(base_ty, binder, lhs)?;
+                self.validate_refinement_base_access(base_ty, binder, rhs)?;
+                return Ok(());
+            }
+            _ => {}
+        }
+        match &expr.kind {
+            HirExprKind::Unary { expr: x, .. } | HirExprKind::Field { base: x, .. } => {
+                self.validate_refinement_base_access(base_ty, binder, x)?;
+            }
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                self.validate_refinement_base_access(base_ty, binder, lhs)?;
+                self.validate_refinement_base_access(base_ty, binder, rhs)?;
+            }
+            HirExprKind::CallBuiltin { args, .. } => {
+                for a in args {
+                    self.validate_refinement_base_access(base_ty, binder, a)?;
+                }
+            }
+            HirExprKind::MethodCall { receiver, args, .. } => {
+                self.validate_refinement_base_access(base_ty, binder, receiver)?;
+                for a in args {
+                    self.validate_refinement_base_access(base_ty, binder, a)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }

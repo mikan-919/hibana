@@ -3,9 +3,9 @@
 use crate::decl::GlobalCtx;
 use crate::ide::{IdeAnalysis, IdeOccurrence, IdeScopeLocal};
 use crate::ide_fmt::{
-    LocalDomain, TypePrintNames, format_local_hover, format_struct_hover, infer_let_domain,
-    module_origin_note, trait_name_in_hir, try_compute_rep_display,
-    try_compute_rep_display_with_syms,
+    LocalDomain, TypePrintNames, format_local_hover, format_struct_hover,
+    format_variant_hover_head, infer_let_domain, module_origin_note, trait_name_in_hir,
+    try_compute_rep_display, try_compute_rep_display_with_syms,
 };
 pub(crate) use crate::ide_span::index_hir_type;
 use crate::ide_span::{
@@ -258,7 +258,8 @@ fn walk_pat(
                     decl_name_span(cx.hir, e.span, &e.name, false)
                 };
                 if let Some(head_sp) = callee_head_span(cx.hir, pat.span, &v.name) {
-                    let mut md = format!("```hibana\n{}::{}\n```", e.name, v.name);
+                    let v_head = format_variant_hover_head(e, v, tp);
+                    let mut md = format!("```hibana\n{v_head}\n```");
                     let doc = doc_for_span(cx.hir, v.span);
                     append_doc_md(&mut md, doc.as_deref());
                     out.occurrences.push(IdeOccurrence {
@@ -475,6 +476,42 @@ fn walk_expr(
                 }
                 return Some(resolved_fty);
             }
+            if let HirTypeKind::Enum(eid, eargs) = &unwrap_base_type(cx, &base_ty).kind
+                && let Some(&e) = cx.enums_hir.get(eid)
+                && let Some((v, fty)) = e.variants.iter().find_map(|v| {
+                    v.fields
+                        .iter()
+                        .find(|(n, _)| n == field)
+                        .map(|(_, t)| (v, t))
+                })
+            {
+                let tmap: HashMap<_, _> = e
+                    .type_params
+                    .iter()
+                    .zip(eargs.iter())
+                    .map(|(p, a)| (p.id, a.clone()))
+                    .collect();
+                let resolved_fty = subst_hir_type(fty, &tmap);
+                let fty_s = tp.fmt_type(&resolved_fty);
+                let (def_sp, f_doc) = if !v.is_record || fty.span.start.line == 0 {
+                    (decl_name_span(cx.hir, e.span, &e.name, false), None)
+                } else {
+                    field_decl_span_and_doc(cx.hir, v.span, v.span.start.offset, field, fty.span)
+                };
+                if let Some(mem_sp) =
+                    member_after_dot_span(cx.hir, expr.span, base.span.end.offset, field)
+                {
+                    let mut md = format!("```hibana\n{}::{}.{field}: {fty_s}\n```", e.name, v.name);
+                    append_doc_md(&mut md, f_doc.as_deref());
+                    out.occurrences.push(IdeOccurrence {
+                        span: mem_sp,
+                        def_span: def_sp,
+                        hover_markdown: md,
+                        is_def: false,
+                    });
+                }
+                return Some(resolved_fty);
+            }
             None
         }
         HirExprKind::MethodCall {
@@ -590,7 +627,8 @@ fn walk_expr(
                 } else {
                     decl_name_span(cx.hir, e.span, &e.name, false)
                 };
-                let mut md = format!("```hibana\n{}::{}\n```", e.name, v.name);
+                let v_head = format_variant_hover_head(e, v, tp);
+                let mut md = format!("```hibana\n{v_head}\n```");
                 let doc = doc_for_span(cx.hir, v.span);
                 append_doc_md(&mut md, doc.as_deref());
                 out.occurrences.push(IdeOccurrence {

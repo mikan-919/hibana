@@ -505,6 +505,13 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                 let v_name_sp = decl_name_span(hir, v.span, &v.name, false);
                 let v_sig = if v.fields.is_empty() {
                     format!("{}::{}", e.name, v.name)
+                } else if v.is_record {
+                    let fs: Vec<String> = v
+                        .fields
+                        .iter()
+                        .map(|(n, t)| format!("{n}: {}", tp.fmt_type(t)))
+                        .collect();
+                    format!("{}::{} {{ {} }}", e.name, v.name, fs.join(", "))
                 } else {
                     let fs: Vec<String> = v.fields.iter().map(|(_, t)| tp.fmt_type(t)).collect();
                     format!("{}::{}({})", e.name, v.name, fs.join(", "))
@@ -541,10 +548,30 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
         for v in &e.variants {
             let detail = if v.fields.is_empty() {
                 format!("{}::{}", e.name, v.name)
+            } else if v.is_record {
+                let fs: Vec<String> = v
+                    .fields
+                    .iter()
+                    .map(|(n, t)| format!("{n}: {}", tp.fmt_type(t)))
+                    .collect();
+                format!("{}::{} {{ {} }}", e.name, v.name, fs.join(", "))
             } else {
                 let fs: Vec<String> = v.fields.iter().map(|(_, t)| tp.fmt_type(t)).collect();
                 format!("{}::{}({})", e.name, v.name, fs.join(", "))
             };
+            if v.is_record {
+                for (fname, fty) in &v.fields {
+                    let fty_s = tp.fmt_type(fty);
+                    if dot_seen.insert(format!("efield:{}:{fname}", e.name)) {
+                        out.dot_completions.push(IdeCompletionItem {
+                            label: fname.clone(),
+                            kind: IdeSymbolKind::Field,
+                            detail: format!("{}::{}.{} : {fty_s}", e.name, v.name, fname),
+                            documentation: None,
+                        });
+                    }
+                }
+            }
             let v_doc = doc_for_span(hir, v.span);
             out.qualified_completions
                 .entry(e.name.clone())
@@ -672,6 +699,23 @@ fn build_ide_index(cx: &mut GlobalCtx<'_>, verified_names: &[String], out: &mut 
                 });
             }
         }
+    }
+
+    if dot_seen.insert("enum_builtin:tag".into()) {
+        out.dot_completions.push(IdeCompletionItem {
+            label: "tag".into(),
+            kind: IdeSymbolKind::Method,
+            detail: "fn tag(self) -> String".into(),
+            documentation: Some("列挙型値の現在のバリアント名を文字列として返します。".into()),
+        });
+    }
+    if dot_seen.insert("enum_builtin:is".into()) {
+        out.dot_completions.push(IdeCompletionItem {
+            label: "is".into(),
+            kind: IdeSymbolKind::Method,
+            detail: "fn is(self, variant: String) -> bool".into(),
+            documentation: Some("列挙型値が指定したバリアント名と一致するか判定します。".into()),
+        });
     }
 
     index_macros_and_traces(cx, &builtin_mods, out);

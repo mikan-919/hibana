@@ -237,7 +237,11 @@ fn collect_term_vars(t: &SymTerm, out: &mut BTreeSet<SymVar>) {
         SymTerm::Var(v) | SymTerm::FloatVar(v) => {
             out.insert(*v);
         }
-        SymTerm::Len(x) | SymTerm::Field(x, _) | SymTerm::Neg(x) | SymTerm::Not(x) => {
+        SymTerm::Len(x)
+        | SymTerm::VariantTag(x)
+        | SymTerm::Field(x, _)
+        | SymTerm::Neg(x)
+        | SymTerm::Not(x) => {
             collect_term_vars(x, out);
         }
         SymTerm::Add(a, b)
@@ -517,6 +521,7 @@ fn eval_concrete(t: &SymTerm, model: &HashMap<SymVar, SymTerm>) -> Option<EvalVa
         }
         SymTerm::Str(_)
         | SymTerm::Len(_)
+        | SymTerm::VariantTag(_)
         | SymTerm::Field(_, _)
         | SymTerm::App(_, _)
         | SymTerm::Opaque(_) => None,

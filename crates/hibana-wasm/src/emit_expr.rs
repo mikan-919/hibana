@@ -441,31 +441,48 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                     self.fb.op(0xA7);
                 }
             }
-            ExprKind::VecGet { vec, index } => {
+            ExprKind::VecGet {
+                vec,
+                index,
+                proven_in_bounds,
+            } => {
                 let PhysicalRep::Vec(elem_rep) = &vec.rep else {
                     unreachable!("VecGet on non-vec")
                 };
                 let stride = vec_elem_stride(elem_rep);
-                let vloc = self.fb.alloc_local(ValType::I32);
-                let iloc = self.fb.alloc_local(ValType::I32);
-                self.emit_expr(vec);
-                self.fb.local_set(vloc);
-                self.emit_expr_as_checked_index(index, line);
-                self.fb.local_tee(iloc);
-                let oob_msg = self.m.pool.msg_vec_oob as i32;
-                let fail = self.m.rt.fail;
-                self.fb.local_get(vloc).i32_load(0).op(0x4F); // i32.ge_u
-                self.enter_if(BlockType::Empty);
-                self.fb.i32_const(oob_msg).i32_const(line).call(fail);
-                self.leave_end();
+                if *proven_in_bounds {
+                    self.emit_expr(vec);
+                    self.fb.i32_load(8);
+                    self.emit_expr(index);
+                    if val_type(&index.rep) == ValType::I64 {
+                        self.fb.op(0xA7);
+                    }
+                    if stride > 1 {
+                        self.fb.i32_const(stride as i32).op(0x6C);
+                    }
+                    self.fb.op(0x6A);
+                } else {
+                    let vloc = self.fb.alloc_local(ValType::I32);
+                    let iloc = self.fb.alloc_local(ValType::I32);
+                    self.emit_expr(vec);
+                    self.fb.local_set(vloc);
+                    self.emit_expr_as_checked_index(index, line);
+                    self.fb.local_tee(iloc);
+                    let oob_msg = self.m.pool.msg_vec_oob as i32;
+                    let fail = self.m.rt.fail;
+                    self.fb.local_get(vloc).i32_load(0).op(0x4F); // i32.ge_u
+                    self.enter_if(BlockType::Empty);
+                    self.fb.i32_const(oob_msg).i32_const(line).call(fail);
+                    self.leave_end();
 
-                self.fb
-                    .local_get(vloc)
-                    .i32_load(8)
-                    .local_get(iloc)
-                    .i32_const(stride as i32)
-                    .op(0x6C)
-                    .op(0x6A);
+                    self.fb
+                        .local_get(vloc)
+                        .i32_load(8)
+                        .local_get(iloc)
+                        .i32_const(stride as i32)
+                        .op(0x6C)
+                        .op(0x6A);
+                }
                 match (stride, out_vt) {
                     (1, _) => {
                         self.fb.i32_load8_u(8);
@@ -500,13 +517,25 @@ impl<'m, 'p> FnEmitCtx<'m, 'p> {
                 };
                 self.fb.call(helper);
             }
-            ExprKind::VecSet { vec, index, elem } => {
+            ExprKind::VecSet {
+                vec,
+                index,
+                elem,
+                proven_in_bounds,
+            } => {
                 let PhysicalRep::Vec(elem_rep) = &vec.rep else {
                     unreachable!()
                 };
                 let stride = vec_elem_stride(elem_rep);
                 self.emit_expr(vec);
-                self.emit_expr_as_checked_index(index, line);
+                if *proven_in_bounds {
+                    self.emit_expr(index);
+                    if val_type(&index.rep) == ValType::I64 {
+                        self.fb.op(0xA7);
+                    }
+                } else {
+                    self.emit_expr_as_checked_index(index, line);
+                }
                 self.emit_expr(elem);
                 if stride == 8 && val_type(&elem.rep) == ValType::F64 {
                     self.fb.op(0xBD);

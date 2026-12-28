@@ -167,6 +167,10 @@ impl<'a> Parser<'a> {
                 if !self.cur().nl_before && self.eat_punct("{") {
                     let mut fields = Vec::new();
                     while !self.is_punct("}") && !self.at_eof() {
+                        if self.eat_punct("..") {
+                            let _ = self.eat_punct(",");
+                            break;
+                        }
                         let (fname, fctx, fsp) = self.expect_ident_ctx()?;
                         let fpat = if self.eat_punct(":") {
                             self.parse_pattern()?

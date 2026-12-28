@@ -4,11 +4,12 @@ use crate::effects::{collect_mutated_locals_block, collect_mutated_locals_expr};
 use crate::mono::{CheckedExpr, FnChecker, LocalEntry};
 use crate::refine::{cast_expr_rep, expr_to_block, stmt_diverges};
 use crate::smt::SymTerm;
-use crate::ty::{SubstEnv, Ty, collect_type_facts, join_int_rep};
-use hibana_core::{Block, Expr, ExprKind, IntRep, PhysicalRep, Stmt};
-use hibana_hir::{HirBlock, HirExpr, HirExprKind, HirLocalId, HirStmt, TypeParamId};
+use crate::ty::{Ty, collect_type_facts, join_int_rep};
+use hibana_core::{Block, CmpOp, Expr, ExprKind, IntRep, PhysicalRep, Stmt};
+use hibana_hir::{HirBlock, HirExpr, HirExprKind, HirLocalId, HirStmt};
 use hibana_span::{Error, R, Span};
-use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 impl<'g, 'a> FnChecker<'g, 'a> {
     pub fn check_block(
@@ -112,7 +113,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let erep = self.g.physical_rep_of_ty(&ety, &self.facts)?;
                     let init_sym = init_checked.sym.clone();
                     let coerced = self.coerce_to(init_checked, &ety, &erep, *span)?;
-                    let st = if matches!(ety.unrefine(), Ty::Struct(..)) {
+                    let st = if matches!(ety.unrefine(), Ty::Struct(..) | Ty::Enum(..)) {
                         collect_type_facts(&ety, &init_sym, &mut self.facts);
                         init_sym
                     } else {
@@ -141,7 +142,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     };
                     let init_sym = init_checked.sym;
                     let coerced = cast_expr_rep(init_checked.core, &rep, *span);
-                    let st = if !is_mutated && matches!(base_ty.unrefine(), Ty::Struct(..)) {
+                    let st = if !is_mutated
+                        && matches!(base_ty.unrefine(), Ty::Struct(..) | Ty::Enum(..))
+                    {
                         collect_type_facts(&base_ty, &init_sym, &mut self.facts);
                         init_sym
                     } else {
@@ -223,8 +226,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 });
             }
             HirStmt::While { cond, body, span } => {
+                let pre_syms = self.local_sym_env();
+                let pre_tys: HashMap<HirLocalId, Ty> = self
+                    .locals
+                    .iter()
+                    .map(|(k, v)| (*k, v.ty.clone()))
+                    .collect();
                 let mut mutated = collect_mutated_locals_block(body);
                 collect_mutated_locals_expr(cond, &mut mutated);
+                let mut iter_syms: HashMap<HirLocalId, SymTerm> = HashMap::new();
                 for mid in &mutated {
                     if let Some(slot) = self.locals.get_mut(mid) {
                         let fresh_sv = self.g.fresh_sym_var();
@@ -235,9 +245,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         };
                         let ty_clone = slot.ty.clone();
                         slot.sym = fresh_st.clone();
+                        iter_syms.insert(*mid, fresh_st.clone());
                         collect_type_facts(&ty_clone, &fresh_st, &mut self.facts);
                     }
                 }
+
+                let iter_invs = crate::stmt_loop::infer_intra_loop_invariants(
+                    cond, body, &mutated, &pre_tys, &pre_syms, &iter_syms,
+                );
 
                 let cond_checked = self.check_expr(cond, Some(&Ty::Bool))?;
                 let cond_sym = cond_checked.sym.clone();
@@ -246,20 +261,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
                 let saved_facts_len = self.facts.len();
                 self.facts.push(cond_sym);
+                self.facts.extend(iter_invs);
                 self.loop_depth += 1;
                 let (body_core, _, _) = self.check_block(body, None, body.span)?;
                 self.loop_depth -= 1;
                 self.facts.truncate(saved_facts_len);
 
+                let mut post_syms: HashMap<HirLocalId, SymTerm> = HashMap::new();
                 for mid in &mutated {
                     if let Some(slot) = self.locals.get_mut(mid) {
                         let fresh_sv = self.g.fresh_sym_var();
-                        let fresh_st = SymTerm::Var(fresh_sv);
+                        let fresh_st = if *slot.ty.unrefine() == Ty::Float {
+                            SymTerm::FloatVar(fresh_sv)
+                        } else {
+                            SymTerm::Var(fresh_sv)
+                        };
                         let ty_clone = slot.ty.clone();
                         slot.sym = fresh_st.clone();
+                        post_syms.insert(*mid, fresh_st.clone());
                         collect_type_facts(&ty_clone, &fresh_st, &mut self.facts);
                     }
                 }
+                let post_invs = crate::stmt_loop::infer_post_loop_vec_len_facts(
+                    self.g, cond, body, &mutated, &pre_tys, &pre_syms, &post_syms,
+                );
+                self.facts.extend(post_invs);
 
                 out.push(Stmt::While {
                     cond: cond_core,
@@ -358,8 +384,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
             let els_checked = self.check_expr(els_expr, els_hint)?;
             let els_syms = self.local_sym_env();
-            self.restore_local_syms(&saved_syms);
-            self.facts.truncate(saved_len);
 
             let (join_ty, join_rep) = if let Some((et, er)) = exp_pair {
                 (et.clone(), er)
@@ -373,15 +397,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 )?
             };
 
-            then_blk = self
-                .g
-                .coerce_block_rep(then_blk, &join_rep, then_branch.span);
             let els_core = if let Some(et) = expected {
                 self.coerce_to(els_checked, et, &join_rep, els_expr.span)?
             } else {
                 self.g
                     .coerce_expr_rep(els_checked.core, &join_rep, els_expr.span)
             };
+            self.restore_local_syms(&saved_syms);
+            self.facts.truncate(saved_len);
+
+            then_blk = self
+                .g
+                .coerce_block_rep(then_blk, &join_rep, then_branch.span);
             let els_blk = expr_to_block(els_core, join_rep.clone());
             self.invalidate_mutated_branch_locals(&saved_syms, &then_syms, Some(&els_syms));
             let res_sym = self.g.fresh_opaque();
@@ -574,301 +601,45 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
-    /// `let f = { s -> ... }` のように引数型注釈を省略したローカル無名関数に対し、
-    /// 同一ブロック後続の呼び出し／高階関数渡し／型注釈束縛から期待関数型を推論する。
-    fn infer_local_lambda_hint(
-        &mut self,
-        local_id: HirLocalId,
-        arity: usize,
-        rest_stmts: &[HirStmt],
-        tail: Option<&HirExpr>,
-    ) -> Option<Ty> {
-        for s in rest_stmts {
-            if let Some(ty) = self.infer_lambda_hint_in_stmt(local_id, arity, s) {
-                return Some(ty);
+    pub fn bind_value_equality_fact(&mut self, ty: &Ty, var_sym: &SymTerm, val_sym: &SymTerm) {
+        match ty.unrefine() {
+            Ty::Int | Ty::Float | Ty::Bool => {
+                self.facts
+                    .push(SymTerm::cmp(CmpOp::Eq, var_sym.clone(), val_sym.clone()));
             }
-        }
-        if let Some(t) = tail {
-            if matches!(&t.kind, HirExprKind::Local(id) if *id == local_id)
-                && matches!(self.ret_ty.unrefine(), Ty::Fn { .. })
-            {
-                return Some(self.ret_ty.clone());
-            }
-            return self.infer_lambda_hint_in_expr(local_id, arity, t);
-        }
-        None
-    }
-
-    fn infer_lambda_hint_in_stmt(
-        &mut self,
-        local_id: HirLocalId,
-        arity: usize,
-        stmt: &HirStmt,
-    ) -> Option<Ty> {
-        match stmt {
-            HirStmt::Let { ty, init, .. } => {
-                if let Some(ann) = ty
-                    && matches!(&init.kind, HirExprKind::Local(id) if *id == local_id)
-                    && let Ok(resolved) = self.resolve_local_type(ann)
-                {
-                    return Some(resolved);
+            Ty::Str => {
+                if matches!(val_sym, SymTerm::Str(_)) {
+                    self.facts
+                        .push(SymTerm::cmp(CmpOp::Eq, var_sym.clone(), val_sym.clone()));
                 }
-                self.infer_lambda_hint_in_expr(local_id, arity, init)
+                self.facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(Rc::new(var_sym.clone())),
+                    SymTerm::Len(Rc::new(val_sym.clone())),
+                ));
             }
-            HirStmt::LetPat { init, .. } | HirStmt::Assign { value: init, .. } => {
-                self.infer_lambda_hint_in_expr(local_id, arity, init)
+            Ty::Vec(_) => {
+                self.facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(Rc::new(var_sym.clone())),
+                    SymTerm::Len(Rc::new(val_sym.clone())),
+                ));
             }
-            HirStmt::While { cond, body, .. } => self
-                .infer_lambda_hint_in_expr(local_id, arity, cond)
-                .or_else(|| {
-                    self.infer_local_lambda_hint(local_id, arity, &body.stmts, body.tail.as_deref())
-                }),
-            HirStmt::Return { value: Some(v), .. } => {
-                if matches!(&v.kind, HirExprKind::Local(id) if *id == local_id)
-                    && matches!(self.ret_ty.unrefine(), Ty::Fn { .. })
-                {
-                    return Some(self.ret_ty.clone());
-                }
-                self.infer_lambda_hint_in_expr(local_id, arity, v)
+            Ty::Struct(sid, _) if self.g.is_len_collection_struct(*sid) => {
+                self.facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(Rc::new(var_sym.clone())),
+                    SymTerm::Len(Rc::new(val_sym.clone())),
+                ));
             }
-            HirStmt::Expr(e) => self.infer_lambda_hint_in_expr(local_id, arity, e),
-            _ => None,
+            Ty::Enum(..) => {
+                self.facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::VariantTag(Rc::new(var_sym.clone())),
+                    SymTerm::VariantTag(Rc::new(val_sym.clone())),
+                ));
+            }
+            _ => {}
         }
-    }
-
-    fn infer_lambda_hint_in_expr(
-        &mut self,
-        local_id: HirLocalId,
-        arity: usize,
-        expr: &HirExpr,
-    ) -> Option<Ty> {
-        match &expr.kind {
-            HirExprKind::CallIndirect { callee, args } => {
-                if matches!(&callee.kind, HirExprKind::Local(id) if *id == local_id)
-                    && args.len() == arity
-                {
-                    let mut p_tys = Vec::with_capacity(arity);
-                    for a in args {
-                        p_tys.push(self.check_expr_snapshot(a)?.deep_unrefine());
-                    }
-                    return Some(Ty::Fn {
-                        params: p_tys,
-                        ret: Box::new(Ty::Param(TypeParamId(u32::MAX))),
-                        effects: BTreeSet::new(),
-                        effect_params: BTreeSet::new(),
-                    });
-                }
-                self.infer_lambda_hint_in_expr(local_id, arity, callee)
-                    .or_else(|| {
-                        args.iter()
-                            .find_map(|a| self.infer_lambda_hint_in_expr(local_id, arity, a))
-                    })
-            }
-            HirExprKind::CallFn {
-                callee,
-                type_args,
-                args,
-            } => {
-                if let Some(arg_idx) = args
-                    .iter()
-                    .position(|a| matches!(&a.kind, HirExprKind::Local(id) if *id == local_id))
-                    && let Some(hint) =
-                        self.infer_hof_arg_hint(*callee, type_args, None, args, arg_idx)
-                {
-                    return Some(hint);
-                }
-                args.iter()
-                    .find_map(|a| self.infer_lambda_hint_in_expr(local_id, arity, a))
-            }
-            HirExprKind::MethodCall {
-                from_mod,
-                receiver,
-                method,
-                type_args,
-                args,
-            } => {
-                if let Some(arg_idx) = args
-                    .iter()
-                    .position(|a| matches!(&a.kind, HirExprKind::Local(id) if *id == local_id))
-                    && let Some(recv_ty) = self.check_expr_snapshot(receiver)
-                {
-                    let target_fid = self.g.find_assoc_fn_id(&recv_ty, method).or_else(|| {
-                        self.g
-                            .visible_fns
-                            .get(&(*from_mod, method.clone()))
-                            .and_then(|c| if c.len() == 1 { Some(c[0]) } else { None })
-                    });
-                    if let Some(fid) = target_fid
-                        && let Some(hint) =
-                            self.infer_hof_arg_hint(fid, type_args, Some(&recv_ty), args, arg_idx)
-                    {
-                        return Some(hint);
-                    }
-                }
-                self.infer_lambda_hint_in_expr(local_id, arity, receiver)
-                    .or_else(|| {
-                        args.iter()
-                            .find_map(|a| self.infer_lambda_hint_in_expr(local_id, arity, a))
-                    })
-            }
-            HirExprKind::StructLit {
-                struct_id,
-                type_args,
-                fields,
-            } => {
-                if let Some((fname, _)) = fields
-                    .iter()
-                    .find(|(_, f)| matches!(&f.kind, HirExprKind::Local(id) if *id == local_id))
-                {
-                    let hst = self.g.structs_hir[struct_id];
-                    let mut subst = SubstEnv::default();
-                    if type_args.len() == hst.type_params.len() {
-                        for (tp, ta) in hst.type_params.iter().zip(type_args) {
-                            if let Ok(r) = self.resolve_local_type(ta) {
-                                subst.types.insert(tp.id, r);
-                            }
-                        }
-                    }
-                    for (other_name, other_expr) in fields {
-                        if other_name == fname {
-                            continue;
-                        }
-                        if let Some((_, decl_hty)) =
-                            hst.fields.iter().find(|(n, _)| n == other_name)
-                            && let Some(oty) = self.check_expr_snapshot(other_expr)
-                        {
-                            let _ = self.g.match_hir_type_pattern(decl_hty, &oty, &mut subst);
-                        }
-                    }
-                    if let Some((_, decl_hty)) = hst.fields.iter().find(|(n, _)| n == fname)
-                        && let Ok(Some(hint)) =
-                            self.try_partially_resolve_param_hint(decl_hty, &subst)
-                    {
-                        return Some(hint);
-                    }
-                }
-                fields
-                    .iter()
-                    .find_map(|(_, f)| self.infer_lambda_hint_in_expr(local_id, arity, f))
-            }
-            HirExprKind::Unary { expr: x, .. }
-            | HirExprKind::Field { base: x, .. }
-            | HirExprKind::Exit(x) => self.infer_lambda_hint_in_expr(local_id, arity, x),
-            HirExprKind::Propagate { expr: x, err_map } => self
-                .infer_lambda_hint_in_expr(local_id, arity, x)
-                .or_else(|| {
-                    err_map.as_ref().and_then(|m| {
-                        self.infer_local_lambda_hint(
-                            local_id,
-                            arity,
-                            &m.body.stmts,
-                            m.body.tail.as_deref(),
-                        )
-                    })
-                }),
-            HirExprKind::TryBlock(b) | HirExprKind::Block(b) => {
-                self.infer_local_lambda_hint(local_id, arity, &b.stmts, b.tail.as_deref())
-            }
-            HirExprKind::Binary { lhs, rhs, .. }
-            | HirExprKind::Index {
-                base: lhs,
-                index: rhs,
-            } => self
-                .infer_lambda_hint_in_expr(local_id, arity, lhs)
-                .or_else(|| self.infer_lambda_hint_in_expr(local_id, arity, rhs)),
-            HirExprKind::Array(xs)
-            | HirExprKind::EnumLit { fields: xs, .. }
-            | HirExprKind::CallBuiltin { args: xs, .. }
-            | HirExprKind::CallEffect { args: xs, .. } => xs
-                .iter()
-                .find_map(|x| self.infer_lambda_hint_in_expr(local_id, arity, x)),
-            HirExprKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => self
-                .infer_lambda_hint_in_expr(local_id, arity, cond)
-                .or_else(|| {
-                    self.infer_local_lambda_hint(
-                        local_id,
-                        arity,
-                        &then_branch.stmts,
-                        then_branch.tail.as_deref(),
-                    )
-                })
-                .or_else(|| {
-                    else_branch
-                        .as_deref()
-                        .and_then(|e| self.infer_lambda_hint_in_expr(local_id, arity, e))
-                }),
-            HirExprKind::Match { scrutinee, arms } => self
-                .infer_lambda_hint_in_expr(local_id, arity, scrutinee)
-                .or_else(|| {
-                    arms.iter()
-                        .find_map(|a| self.infer_lambda_hint_in_expr(local_id, arity, &a.body))
-                }),
-            HirExprKind::With { provisions, body } => self
-                .infer_local_lambda_hint(local_id, arity, &body.stmts, body.tail.as_deref())
-                .or_else(|| {
-                    provisions.iter().find_map(|p| {
-                        p.arms.iter().find_map(|arm| {
-                            self.infer_local_lambda_hint(
-                                local_id,
-                                arity,
-                                &arm.body.stmts,
-                                arm.body.tail.as_deref(),
-                            )
-                        })
-                    })
-                }),
-            HirExprKind::Lambda { body, .. } => {
-                self.infer_local_lambda_hint(local_id, arity, &body.stmts, body.tail.as_deref())
-            }
-            _ => None,
-        }
-    }
-
-    fn infer_hof_arg_hint(
-        &mut self,
-        fid: hibana_hir::HirFnId,
-        explicit_targs: &[hibana_hir::HirType],
-        recv_ty: Option<&Ty>,
-        call_args: &[HirExpr],
-        target_arg_idx: usize,
-    ) -> Option<Ty> {
-        let hfn = self.g.fns_hir[&fid];
-        let param_offset = usize::from(recv_ty.is_some());
-        if param_offset + call_args.len() != hfn.params.len() {
-            return None;
-        }
-        let mut subst = SubstEnv::default();
-        if !explicit_targs.is_empty() && explicit_targs.len() == hfn.type_params.len() {
-            for (tp, ta) in hfn.type_params.iter().zip(explicit_targs) {
-                if let Ok(r) = self.resolve_local_type(ta) {
-                    subst.types.insert(tp.id, r);
-                }
-            }
-        }
-        if let Some(rty) = recv_ty {
-            let _ = self
-                .g
-                .match_hir_type_pattern(&hfn.params[0].ty, rty, &mut subst)
-                .ok()?;
-        }
-        for (j, a) in call_args.iter().enumerate() {
-            if j == target_arg_idx || matches!(a.kind, HirExprKind::Lambda { .. }) {
-                continue;
-            }
-            if let Some(aty) = self.check_expr_snapshot(a) {
-                let _ = self.g.match_hir_type_pattern(
-                    &hfn.params[param_offset + j].ty,
-                    &aty,
-                    &mut subst,
-                );
-            }
-        }
-        self.try_partially_resolve_param_hint(&hfn.params[param_offset + target_arg_idx].ty, &subst)
-            .ok()
-            .flatten()
     }
 }

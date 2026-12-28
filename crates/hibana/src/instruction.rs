@@ -71,12 +71,12 @@ hibana build app.hb -t windows-x64         #    (-t: linux-x64 | windows-x64 | w
 ## 3. 詳細トピック（必要な章だけ `hibana instruction <topic...>` で参照）
 
 - `hibana instruction syntax`  — 基本構文、UFCS、`{ x -> ... }` ラムダ、`struct`/`enum`/`match`、`?` / `try`、`use`/`pub`
-- `hibana instruction refine`  — 細分化型 `T[x -> P(x)]`、証明を通す定石、`Byte`/`SafeInt` アンボクシング、`refine<T>(x)`
+- `hibana instruction refine`  — 細分化型 `T[x -> P(x)]`（`struct`/`enum`/`Vec`/`Set`/`Map`・`.tag()`/`.is()`・帰納的ループ長証明）、アンボクシング、`refine<T>(x)`
 - `hibana instruction verify`  — `verify` 全入力形式検証、`.spec.hb` 自動連動・仕様先行ワークフロー、反例生成、補題証明
 - `hibana instruction effects` — `trait` と `capability` の分離、`with ... in` ハンドラ、`exit` 脱出、色なし非同期
 - `hibana instruction macros`  — `syntax` と `macro` による衛生構文拡張、`quote`、`.do()` 雛形マクロ
 - `hibana instruction stdlib`  — 組込関数・`std` / `std::math` / `std::env` / `std::fs` / `std::build` API 一覧と `test`
-- `hibana instruction json`    — 生成物ゼロの `std::json`（`encode<T>` / `decode<T>` 細分化型一括検証・物理アンボクシング・`verify` 往復証明）
+- `hibana instruction json`    — 生成物ゼロの `std::json`（レコード `enum` フラットタグ・`schema<T>()` 到達不能バリアント枝刈り・`verify` 往復証明）
 - `hibana instruction sql`     — 生成物ゼロの `.sql` 直接 `use`、`CHECK` 細分化型変換、`std::sql::SqlDb` (D1 / SQLite / モック)
 - `hibana instruction targets` — Linux ELF64 / Windows `.exe` / WASM (`--exports`) / JS `extern` FFI とビルドスクリプト
 - `hibana instruction all`     — 全トピックを一括表示

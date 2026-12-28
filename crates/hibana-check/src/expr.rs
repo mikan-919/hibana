@@ -5,9 +5,7 @@ use crate::refine::cast_expr_rep;
 use crate::smt::SymTerm;
 use crate::ty::{CanonTy, EffectInst, SubstEnv, Ty, collect_type_facts, join_int_rep};
 use hibana_core::{Block, CmpOp, Expr, ExprKind, IntRep, Lit, Param, PhysicalRep};
-use hibana_hir::{
-    BUILTIN_FAIL_TRAIT, HirEnumId, HirExpr, HirExprKind, HirStructId, HirType, TraitId, UnaryOp,
-};
+use hibana_hir::{BUILTIN_FAIL_TRAIT, HirExpr, HirExprKind, HirType, TraitId, UnaryOp};
 use hibana_span::{Error, R, Span};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -225,6 +223,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         ExprKind::VecGet {
                             vec: Box::new(c_vec.core),
                             index: Box::new(c_idx.core),
+                            proven_in_bounds: true,
                         },
                         *elem_rep,
                         span,
@@ -244,36 +243,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 type_args,
                 fields,
             } => self.check_enum_lit(*enum_id, *variant_index, type_args, fields, expected, span),
-            HirExprKind::Field { base, field } => {
-                let c_base = self.check_expr(base, None)?;
-                let Ty::Struct(sid, targs) = c_base.ty.unrefine().clone() else {
-                    return self.g.err("フィールド参照は構造体にのみ使えます", span);
-                };
-                let st = self.g.ensure_mono_struct(sid, &targs)?;
-                let (field_index, (_, fty, frep)) = st
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (n, _, _))| n == field)
-                    .ok_or_else(|| {
-                        Error::new(format!("構造体にフィールド {field} はありません")).at(span)
-                    })?;
-                let fsym = SymTerm::Field(Rc::new(c_base.sym), field.clone());
-                collect_type_facts(fty, &fsym, &mut self.facts);
-                Ok(CheckedExpr {
-                    core: Expr::new(
-                        ExprKind::FieldGet {
-                            base: Box::new(c_base.core),
-                            struct_id: st.core_id,
-                            field_index,
-                        },
-                        frep.clone(),
-                        span,
-                    ),
-                    ty: fty.clone(),
-                    sym: fsym,
-                })
-            }
+            HirExprKind::Field { base, field } => self.check_field_access(base, field, span),
             HirExprKind::MethodCall {
                 from_mod,
                 receiver,
@@ -342,13 +312,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.g.err("exit は with ハンドラの中でだけ使えます", span);
                 };
                 let c_val = self.check_expr(val_expr, exp_opt.as_ref())?;
+                if let Some((_, _, ref mut list)) = self.exit_target {
+                    list.push(c_val.ty.clone());
+                }
                 let final_val = if let Some(et) = &exp_opt {
                     let erep = self.g.physical_rep_of_ty(et, &self.facts)?;
                     self.coerce_to(c_val, et, &erep, val_expr.span)?
                 } else {
-                    if let Some((_, _, ref mut list)) = self.exit_target {
-                        list.push(c_val.ty.clone());
-                    }
                     c_val.core
                 };
                 Ok(CheckedExpr {
@@ -703,167 +673,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ),
             ty: Ty::Vec(Box::new(elem_ty)),
             sym: arr_sym,
-        })
-    }
-
-    fn check_struct_lit(
-        &mut self,
-        struct_id: HirStructId,
-        explicit_targs: &[HirType],
-        fields: &[(String, HirExpr)],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> R<CheckedExpr> {
-        let hst = self.g.structs_hir[&struct_id];
-        if fields.len() != hst.fields.len() {
-            return self.g.err(
-                format!("構造体 {} のフィールド数が一致しません", hst.name),
-                span,
-            );
-        }
-        let mut subst = SubstEnv::default();
-        if !explicit_targs.is_empty() {
-            if explicit_targs.len() != hst.type_params.len() {
-                return self.g.err("構造体の型引数数が一致しません", span);
-            }
-            for (tp, ta) in hst.type_params.iter().zip(explicit_targs) {
-                let r = self.resolve_local_type(ta)?;
-                subst.types.insert(tp.id, r);
-            }
-        } else if let Some(Ty::Struct(esid, etargs)) = expected.map(Ty::unrefine)
-            && *esid == struct_id
-        {
-            for (tp, ta) in hst.type_params.iter().zip(etargs) {
-                subst.types.insert(tp.id, ta.clone());
-            }
-        }
-
-        let mut evaluated: HashMap<String, (CheckedExpr, Span)> = HashMap::new();
-        for (fname, fexpr) in fields {
-            let Some((_, decl_hty)) = hst.fields.iter().find(|(n, _)| n == fname) else {
-                return self.g.err(
-                    format!("構造体 {} にフィールド {fname} はありません", hst.name),
-                    fexpr.span,
-                );
-            };
-            let exp_fty = if subst.types.len() == hst.type_params.len() {
-                Some(
-                    self.g
-                        .resolve_type(decl_hty, &subst, None, &HashMap::new())?,
-                )
-            } else {
-                None
-            };
-            let ce = self.check_expr(fexpr, exp_fty.as_ref())?;
-            let _ = self
-                .g
-                .match_hir_type_pattern(decl_hty, &ce.ty, &mut subst)?;
-            if evaluated.insert(fname.clone(), (ce, fexpr.span)).is_some() {
-                return self
-                    .g
-                    .err(format!("フィールド {fname} が重複しています"), fexpr.span);
-            }
-        }
-
-        let mut targs = Vec::with_capacity(hst.type_params.len());
-        for tp in &hst.type_params {
-            let Some(t) = subst.types.get(&tp.id).cloned() else {
-                return self.g.err("構造体の型引数を推論できません", span);
-            };
-            targs.push(t);
-        }
-        let mono_st = self.g.ensure_mono_struct(struct_id, &targs)?;
-        let st_sym = self.g.fresh_opaque();
-        let mut ordered_core = Vec::with_capacity(mono_st.fields.len());
-        for (decl_name, decl_ty, decl_rep) in &mono_st.fields {
-            let (ce, fsp) = evaluated.remove(decl_name).unwrap();
-            let fsym = ce.sym.clone();
-            let coerced = self.coerce_to(ce, decl_ty, decl_rep, fsp)?;
-            self.g
-                .emit_struct_field_facts(&st_sym, decl_name, decl_ty, &fsym, &mut self.facts);
-            ordered_core.push(coerced);
-        }
-        Ok(CheckedExpr {
-            core: Expr::new(
-                ExprKind::StructLit {
-                    struct_id: mono_st.core_id,
-                    fields: ordered_core,
-                },
-                PhysicalRep::Struct(mono_st.core_id),
-                span,
-            ),
-            ty: Ty::Struct(struct_id, targs),
-            sym: st_sym,
-        })
-    }
-
-    fn check_enum_lit(
-        &mut self,
-        enum_id: HirEnumId,
-        variant_index: usize,
-        explicit_targs: &[HirType],
-        fields: &[HirExpr],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> R<CheckedExpr> {
-        let hen = self.g.enums_hir[&enum_id];
-        let hvar = &hen.variants[variant_index];
-        if fields.len() != hvar.fields.len() {
-            return self.g.err("構築子の引数数が一致しません", span);
-        }
-        let mut subst = SubstEnv::default();
-        if !explicit_targs.is_empty() {
-            if explicit_targs.len() != hen.type_params.len() {
-                return self.g.err("構築子の型引数数が一致しません", span);
-            }
-            for (tp, ta) in hen.type_params.iter().zip(explicit_targs) {
-                let r = self.resolve_local_type(ta)?;
-                subst.types.insert(tp.id, r);
-            }
-        } else if let Some(Ty::Enum(eeid, etargs)) = expected.map(Ty::unrefine)
-            && *eeid == enum_id
-        {
-            for (tp, ta) in hen.type_params.iter().zip(etargs) {
-                subst.types.insert(tp.id, ta.clone());
-            }
-        }
-
-        let mut checked_fields = Vec::with_capacity(fields.len());
-        for (fexpr, (_, fhty)) in fields.iter().zip(&hvar.fields) {
-            let exp_fty = if subst.types.len() == hen.type_params.len() {
-                Some(self.g.resolve_type(fhty, &subst, None, &HashMap::new())?)
-            } else {
-                None
-            };
-            let ce = self.check_expr(fexpr, exp_fty.as_ref())?;
-            let _ = self.g.match_hir_type_pattern(fhty, &ce.ty, &mut subst)?;
-            checked_fields.push((ce, fexpr.span));
-        }
-
-        let mut targs = Vec::with_capacity(hen.type_params.len());
-        for tp in &hen.type_params {
-            let t = subst.types.get(&tp.id).cloned().unwrap_or(Ty::Unit);
-            targs.push(t);
-        }
-        let mono_en = self.g.ensure_mono_enum(enum_id, &targs)?;
-        let mono_var = &mono_en.variants[variant_index];
-        let mut core_fields = Vec::with_capacity(fields.len());
-        for ((ce, fsp), (_, decl_ty, decl_rep)) in checked_fields.into_iter().zip(&mono_var.fields)
-        {
-            core_fields.push(self.coerce_to(ce, decl_ty, decl_rep, fsp)?);
-        }
-        Ok(CheckedExpr {
-            core: Expr::new(
-                ExprKind::EnumLit {
-                    enum_id: mono_en.core_id,
-                    variant_index,
-                    fields: core_fields,
-                },
-                PhysicalRep::Enum(mono_en.core_id),
-                span,
-            ),
-            ty: Ty::Enum(enum_id, targs),
-            sym: self.g.fresh_opaque(),
         })
     }
 }

@@ -44,7 +44,7 @@ Phase 4 において外部 C++ 依存であった `libz3` を完全撤去し、�
    - 仮定集合から各記号変数の上下限 `[lo, hi]` を単調不動点反復で絞り込み、式の厳密区間を **1 回のパス**で算出する。
    - 線形正規化（`(x - lo) + (hi - x)` → `hi - lo` 等）および 4 端点乗算区間（`Small * Small`、`Pos * Pos -> [1, ∞)` 等）を備え、複数回のソルバ問い合わせなしに `IntRep`（`UInt8` / `Int32` / `Int53` / `Int64`）と `OverflowMode` を同時に決定する。
 2. **差分論理グラフと GCD 切り詰め整数 Fourier-Motzkin（`solver/lia.rs`, `solver/fm.rs`）**:
-   - `Len(v)`・`Field(s, f)` に対する単射関数同値閉包と `len(v) >= 0` 公理を自動導入する。
+   - `Len(v)`（`Vec` / `String` / `Set` / `Map`）・`Field(s, f)`・`VariantTag(e)` に対する関数同値閉包と `len(v) >= 0` 公理、および `stmt_loop.rs` による `while` / `for` 帰納的 `Vec` 長さ不変条件推論を導入する。静的に `0 <= i < len(v)` が証明された `VecGet` / `VecSet` には Core IR で `proven_in_bounds: true` を付与し、`hibana-wasm` と `hibana-native` で実行時境界検査分岐を除去する。
    - 2 変数差分制約 `x - y <= c` の負閉路検出に加え、一般線形整数不等式 `∑ a_i x_i <= b` に対して係数 GCD 切り詰め（`2x == 1` のような偶奇矛盾の即座検出）、単位係数等式代入、`!=` 選言分岐（`a < b ∨ a > b`）、および小定義域変数の整数分枝限定を実行する。
 3. **厳密有理数 Fourier-Motzkin（`solver/real.rs`）**:
    - `float` の細分化型（`0.0 < x && x < 1.0`、`d != 0.0` 等）に対し、`i128` 既約分数上の厳密・非厳密線形不等式消去によって実数領域の充足不能性を判定する。

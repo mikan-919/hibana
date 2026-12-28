@@ -413,6 +413,13 @@ pub(crate) fn format_enum_hover(hir: &HirProgram, e: &HirEnum) -> String {
     for v in &e.variants {
         if v.fields.is_empty() {
             out.push_str(&format!("    {},\n", v.name));
+        } else if v.is_record {
+            let fs: Vec<String> = v
+                .fields
+                .iter()
+                .map(|(n, t)| format!("{n}: {}", tp.fmt_type(t)))
+                .collect();
+            out.push_str(&format!("    {} {{ {} }},\n", v.name, fs.join(", ")));
         } else {
             let fs: Vec<String> = v.fields.iter().map(|(_, t)| tp.fmt_type(t)).collect();
             out.push_str(&format!("    {}({}),\n", v.name, fs.join(", ")));
@@ -585,6 +592,16 @@ pub(crate) fn format_const_elem(
             let var = en.variants.get(*variant_index)?;
             if fields.is_empty() {
                 Some(var.name.clone())
+            } else if var.is_record {
+                let fs: Option<Vec<String>> = var
+                    .fields
+                    .iter()
+                    .zip(fields)
+                    .map(|((n, _), f)| {
+                        format_const_elem(tp, domains, f).map(|v| format!("{n}: {v}"))
+                    })
+                    .collect();
+                Some(format!("{} {{ {} }}", var.name, fs?.join(", ")))
             } else {
                 let fs: Option<Vec<String>> = fields
                     .iter()
@@ -772,4 +789,21 @@ pub(crate) fn infer_let_domain(
         },
         synthetic_print,
     )
+}
+
+pub(crate) fn format_variant_hover_head(
+    e: &hibana_hir::HirEnum,
+    v: &hibana_hir::HirVariant,
+    tp: &TypePrintNames<'_>,
+) -> String {
+    if v.is_record && !v.fields.is_empty() {
+        let fs: Vec<String> = v
+            .fields
+            .iter()
+            .map(|(n, t)| format!("{n}: {}", tp.fmt_type(t)))
+            .collect();
+        format!("{}::{} {{ {} }}", e.name, v.name, fs.join(", "))
+    } else {
+        format!("{}::{}", e.name, v.name)
+    }
 }

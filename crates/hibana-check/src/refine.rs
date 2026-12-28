@@ -4,8 +4,7 @@ use crate::decl::GlobalCtx;
 use crate::smt::SymTerm;
 use crate::ty::{Ty, collect_type_facts};
 use hibana_core::{
-    Block, CmpOp, Expr, ExprKind, IntBinOp, IntRep, Lit, LocalId, OverflowMode, Param, PhysicalRep,
-    Stmt,
+    Block, CmpOp, Expr, ExprKind, IntBinOp, IntRep, Lit, OverflowMode, Param, PhysicalRep, Stmt,
 };
 use hibana_span::{Error, R, Span};
 
@@ -79,10 +78,21 @@ impl<'a> GlobalCtx<'a> {
         if let Ty::Struct(sid, targs) = actual.unrefine().clone()
             && let Ok(mono_st) = self.ensure_mono_struct(sid, &targs)
         {
+            if let Some(bf) = self.len_collection_backing_field(sid) {
+                let fsym = SymTerm::Field(std::rc::Rc::new(actual_sym.clone()), bf.to_string());
+                local_facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(std::rc::Rc::new(actual_sym.clone())),
+                    SymTerm::Len(std::rc::Rc::new(fsym)),
+                ));
+            }
             for (fname, fty, _) in &mono_st.fields {
                 let fsym = SymTerm::Field(std::rc::Rc::new(actual_sym.clone()), fname.clone());
                 collect_type_facts(fty, &fsym, &mut local_facts);
             }
+        }
+        if let Ty::Enum(eid, targs) = actual.unrefine().clone() {
+            self.emit_enum_closed_world_fact(eid, &targs, actual_sym, &mut local_facts);
         }
         self.prove_ty_predicates(&local_facts, actual_sym, expected, span)
     }
@@ -96,6 +106,61 @@ impl<'a> GlobalCtx<'a> {
         facts: &mut Vec<SymTerm>,
     ) {
         crate::ty::emit_struct_field_facts(st_sym, field_name, field_ty, val_sym, facts);
+        let field_term = SymTerm::Field(std::rc::Rc::new(st_sym.clone()), field_name.to_string());
+        match field_ty.unrefine() {
+            Ty::Struct(sid, _) if self.is_len_collection_struct(*sid) => {
+                facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Len(std::rc::Rc::new(field_term)),
+                    SymTerm::Len(std::rc::Rc::new(val_sym.clone())),
+                ));
+            }
+            Ty::Enum(..) => {
+                facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::VariantTag(std::rc::Rc::new(field_term)),
+                    SymTerm::VariantTag(std::rc::Rc::new(val_sym.clone())),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    /// 列挙型の閉世界バリアント選言（`Or_v (tag == v.name && field_type_facts...)`）を注入する。
+    pub fn emit_enum_closed_world_fact(
+        &mut self,
+        eid: hibana_hir::HirEnumId,
+        targs: &[Ty],
+        en_sym: &SymTerm,
+        facts: &mut Vec<SymTerm>,
+    ) {
+        let hen = self.enums_hir[&eid];
+        if hen.variants.is_empty() || hen.variants.len() > 32 {
+            return;
+        }
+        let Ok(mono_en) = self.ensure_mono_enum(eid, targs) else {
+            return;
+        };
+        let tag_term = SymTerm::VariantTag(std::rc::Rc::new(en_sym.clone()));
+        let mut disj = SymTerm::Bool(false);
+        for (v_idx, mv) in mono_en.variants.iter().enumerate() {
+            let raw_vname = &self.enums_hir[&eid].variants[v_idx].name;
+            let mut conj = SymTerm::cmp(
+                CmpOp::Eq,
+                tag_term.clone(),
+                SymTerm::Str(raw_vname.as_str().into()),
+            );
+            for (fname, fty, _) in &mv.fields {
+                let fsym = SymTerm::Field(std::rc::Rc::new(en_sym.clone()), fname.clone());
+                let mut f_facts = Vec::new();
+                collect_type_facts(fty, &fsym, &mut f_facts);
+                for ff in f_facts {
+                    conj = SymTerm::and(conj, ff);
+                }
+            }
+            disj = SymTerm::or(disj, conj);
+        }
+        facts.push(disj);
     }
 
     pub fn verify_base_compatible(&self, a: &Ty, e: &Ty, span: Span) -> R<()> {
@@ -197,335 +262,6 @@ impl<'a> GlobalCtx<'a> {
         self.prover.select_int_rep_and_mode(facts, res_sym)
     }
 
-    /// 記号条件式 `SymTerm`（`target_var` を `val_local` に束縛したもの）を実行時に評価する Core IR の `bool` 式へ変換する（`refine<T>(v)` 用）。
-    pub fn build_runtime_pred_expr(
-        &self,
-        pred: &SymTerm,
-        binder: crate::smt::SymVar,
-        val_local: LocalId,
-        val_rep: &PhysicalRep,
-        sym_to_local: &std::collections::HashMap<crate::smt::SymVar, (LocalId, PhysicalRep)>,
-        span: Span,
-    ) -> R<Expr> {
-        match pred {
-            SymTerm::Bool(b) => Ok(Expr::new(
-                ExprKind::Lit(Lit::Bool(*b)),
-                PhysicalRep::Bool,
-                span,
-            )),
-            SymTerm::Not(x) => {
-                let inner = self.build_runtime_pred_expr(
-                    x,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                Ok(Expr::new(
-                    ExprKind::Not(Box::new(inner)),
-                    PhysicalRep::Bool,
-                    span,
-                ))
-            }
-            SymTerm::And(a, b) => {
-                let la = self.build_runtime_pred_expr(
-                    a,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                let lb = self.build_runtime_pred_expr(
-                    b,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                Ok(Expr::new(
-                    ExprKind::And(Box::new(la), Box::new(lb)),
-                    PhysicalRep::Bool,
-                    span,
-                ))
-            }
-            SymTerm::Or(a, b) => {
-                let la = self.build_runtime_pred_expr(
-                    a,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                let lb = self.build_runtime_pred_expr(
-                    b,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                Ok(Expr::new(
-                    ExprKind::Or(Box::new(la), Box::new(lb)),
-                    PhysicalRep::Bool,
-                    span,
-                ))
-            }
-            SymTerm::Cmp(op, a, b) => {
-                let la = self.build_runtime_term_expr(
-                    a,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                let lb = self.build_runtime_term_expr(
-                    b,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                match (&la.rep, &lb.rep) {
-                    (PhysicalRep::Int(ra), PhysicalRep::Int(rb)) => {
-                        let common = (*ra).max(*rb);
-                        let ca = cast_expr_rep(la, &PhysicalRep::Int(common), span);
-                        let cb = cast_expr_rep(lb, &PhysicalRep::Int(common), span);
-                        Ok(Expr::new(
-                            ExprKind::IntCmp {
-                                op: *op,
-                                lhs: Box::new(ca),
-                                rhs: Box::new(cb),
-                                operand_rep: common,
-                            },
-                            PhysicalRep::Bool,
-                            span,
-                        ))
-                    }
-                    (PhysicalRep::Float64, PhysicalRep::Float64) => Ok(Expr::new(
-                        ExprKind::FloatCmp {
-                            op: *op,
-                            lhs: Box::new(la),
-                            rhs: Box::new(lb),
-                        },
-                        PhysicalRep::Bool,
-                        span,
-                    )),
-                    (PhysicalRep::Bool, PhysicalRep::Bool)
-                        if matches!(op, CmpOp::Eq | CmpOp::Ne) =>
-                    {
-                        Ok(Expr::new(
-                            ExprKind::BoolEq {
-                                eq: *op == CmpOp::Eq,
-                                lhs: Box::new(la),
-                                rhs: Box::new(lb),
-                            },
-                            PhysicalRep::Bool,
-                            span,
-                        ))
-                    }
-                    (PhysicalRep::Str, PhysicalRep::Str) => Ok(Expr::new(
-                        ExprKind::StrCmp {
-                            op: *op,
-                            lhs: Box::new(la),
-                            rhs: Box::new(lb),
-                        },
-                        PhysicalRep::Bool,
-                        span,
-                    )),
-                    _ => self.err("refine<T> の条件を実行時検査に変換できません", span),
-                }
-            }
-            _ => self.err("refine<T> の条件を実行時検査に変換できません", span),
-        }
-    }
-
-    fn build_runtime_term_expr(
-        &self,
-        term: &SymTerm,
-        binder: crate::smt::SymVar,
-        val_local: LocalId,
-        val_rep: &PhysicalRep,
-        sym_to_local: &std::collections::HashMap<crate::smt::SymVar, (LocalId, PhysicalRep)>,
-        span: Span,
-    ) -> R<Expr> {
-        match term {
-            SymTerm::Int(n) => {
-                let n64 = i64::try_from(*n).map_err(|_| {
-                    Error::new("refine<T> の定数が 64 ビット範囲を超えています").at(span)
-                })?;
-                Ok(Expr::new(
-                    ExprKind::Lit(Lit::Int(n64)),
-                    PhysicalRep::Int(IntRep::Int64),
-                    span,
-                ))
-            }
-            SymTerm::FloatBits(bits) => Ok(Expr::new(
-                ExprKind::Lit(Lit::Float(f64::from_bits(*bits))),
-                PhysicalRep::Float64,
-                span,
-            )),
-            SymTerm::Bool(b) => Ok(Expr::new(
-                ExprKind::Lit(Lit::Bool(*b)),
-                PhysicalRep::Bool,
-                span,
-            )),
-            SymTerm::Str(s) => Ok(Expr::new(
-                ExprKind::Lit(Lit::Str(s.to_string())),
-                PhysicalRep::Str,
-                span,
-            )),
-            SymTerm::Var(v) | SymTerm::FloatVar(v) if *v == binder => {
-                Ok(Expr::new(ExprKind::Local(val_local), val_rep.clone(), span))
-            }
-            SymTerm::Var(v) | SymTerm::FloatVar(v) => {
-                let Some((lid, lrep)) = sym_to_local.get(v) else {
-                    return self.err("refine<T> の条件内の外側変数を解決できません", span);
-                };
-                Ok(Expr::new(ExprKind::Local(*lid), lrep.clone(), span))
-            }
-            SymTerm::Len(inner) => {
-                let x = self.build_runtime_term_expr(
-                    inner,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                let kind = match &x.rep {
-                    PhysicalRep::Str => ExprKind::StrLen(Box::new(x)),
-                    PhysicalRep::Vec(_) => ExprKind::VecLen(Box::new(x)),
-                    _ => return self.err("refine<T> 内の len 対象が不正です", span),
-                };
-                Ok(Expr::new(kind, PhysicalRep::Int(IntRep::Int64), span))
-            }
-            SymTerm::Field(inner, fname) => {
-                let x = self.build_runtime_term_expr(
-                    inner,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                let PhysicalRep::Struct(sid) = x.rep else {
-                    return self.err(
-                        "refine<T> 内のフィールド参照対象が構造体ではありません",
-                        span,
-                    );
-                };
-                let Some(sdef) = self.core_structs.iter().find(|s| s.id == sid) else {
-                    return self.err("refine<T> 内の構造体定義が見つかりません", span);
-                };
-                let Some((f_idx, (_, f_rep))) = sdef
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (n, _))| n == fname)
-                else {
-                    return self.err(
-                        format!("refine<T> 内の構造体にフィールド {fname} がありません"),
-                        span,
-                    );
-                };
-                let f_rep = f_rep.clone();
-                Ok(Expr::new(
-                    ExprKind::FieldGet {
-                        base: Box::new(x),
-                        struct_id: sid,
-                        field_index: f_idx,
-                    },
-                    f_rep,
-                    span,
-                ))
-            }
-            SymTerm::Neg(x) => {
-                let inner = self.build_runtime_term_expr(
-                    x,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                if inner.rep == PhysicalRep::Float64 {
-                    return Ok(Expr::new(
-                        ExprKind::FloatNeg(Box::new(inner)),
-                        PhysicalRep::Float64,
-                        span,
-                    ));
-                }
-                let c = cast_expr_rep(inner, &PhysicalRep::Int(IntRep::Int64), span);
-                Ok(Expr::new(
-                    ExprKind::IntNeg {
-                        expr: Box::new(c),
-                        mode: OverflowMode::Checked64,
-                    },
-                    PhysicalRep::Int(IntRep::Int64),
-                    span,
-                ))
-            }
-            SymTerm::Add(a, b) | SymTerm::Sub(a, b) | SymTerm::Mul(a, b) => {
-                let ra = self.build_runtime_term_expr(
-                    a,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                let rb = self.build_runtime_term_expr(
-                    b,
-                    binder,
-                    val_local,
-                    val_rep,
-                    sym_to_local,
-                    span,
-                )?;
-                if ra.rep == PhysicalRep::Float64 || rb.rep == PhysicalRep::Float64 {
-                    let fop = match term {
-                        SymTerm::Add(..) => hibana_core::FloatBinOp::Add,
-                        SymTerm::Sub(..) => hibana_core::FloatBinOp::Sub,
-                        _ => hibana_core::FloatBinOp::Mul,
-                    };
-                    return Ok(Expr::new(
-                        ExprKind::FloatBin {
-                            op: fop,
-                            lhs: Box::new(ra),
-                            rhs: Box::new(rb),
-                        },
-                        PhysicalRep::Float64,
-                        span,
-                    ));
-                }
-                let la = cast_expr_rep(ra, &PhysicalRep::Int(IntRep::Int64), span);
-                let lb = cast_expr_rep(rb, &PhysicalRep::Int(IntRep::Int64), span);
-                let op = match term {
-                    SymTerm::Add(..) => IntBinOp::Add,
-                    SymTerm::Sub(..) => IntBinOp::Sub,
-                    _ => IntBinOp::Mul,
-                };
-                Ok(Expr::new(
-                    ExprKind::IntBin {
-                        op,
-                        lhs: Box::new(la),
-                        rhs: Box::new(lb),
-                        operand_rep: IntRep::Int64,
-                        mode: OverflowMode::Checked64,
-                    },
-                    PhysicalRep::Int(IntRep::Int64),
-                    span,
-                ))
-            }
-            _ => self.err("refine<T> の条件項を実行時検査に変換できません", span),
-        }
-    }
     /// 複合型（異なる単相化 `EnumId` / `StructId` / `Vec` 要素幅を含む）の物理表現を `target_rep` へ変換する。
     pub fn coerce_expr_rep(&mut self, expr: Expr, target_rep: &PhysicalRep, span: Span) -> Expr {
         if expr.rep == PhysicalRep::Never || &expr.rep == target_rep {
@@ -557,6 +293,7 @@ impl<'a> GlobalCtx<'a> {
                     ExprKind::VecGet {
                         vec: Box::new(Expr::new(ExprKind::Local(src_id), src_rep.clone(), span)),
                         index: Box::new(Expr::new(ExprKind::Local(idx_id), i64_rep.clone(), span)),
+                        proven_in_bounds: true,
                     },
                     (**fe).clone(),
                     span,

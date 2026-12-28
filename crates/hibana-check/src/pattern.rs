@@ -48,7 +48,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             HirPatKind::Wildcard => Ok(()),
             HirPatKind::Bind(hid, name) => {
                 let cid = self.g.fresh_core_local();
-                let st = if matches!(occ.ty.unrefine(), Ty::Struct(..)) {
+                let st = if matches!(occ.ty.unrefine(), Ty::Struct(..) | Ty::Enum(..)) {
                     collect_type_facts(&occ.ty, &occ.sym, &mut self.facts);
                     occ.sym.clone()
                 } else {
@@ -158,10 +158,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             self.validate_pat_type(&arm.pat, &c_scrut.ty)?;
         }
 
+        let saved_exh_facts = self.facts.len();
+        collect_type_facts(&c_scrut.ty, &c_scrut.sym, &mut self.facts);
         let pat_rows: Vec<Vec<&HirPat>> = arms.iter().map(|a| vec![&a.pat]).collect();
-        if let Some(missing) =
-            self.find_missing_pattern(&pat_rows, std::slice::from_ref(&c_scrut.ty))?
-        {
+        let root_syms = [Some(c_scrut.sym.clone())];
+        let missing_res =
+            self.find_missing_pattern(&pat_rows, std::slice::from_ref(&c_scrut.ty), &root_syms);
+        self.facts.truncate(saved_exh_facts);
+        if let Some(missing) = missing_res? {
             return self
                 .g
                 .err(format!("match が網羅していません（不足: {missing}）"), span);
@@ -268,8 +272,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
-    /// Maranget のパターン行列網羅性アルゴリズム。未網羅の反例が見つかれば `Some(...)` を返す。
-    fn find_missing_pattern(&mut self, rows: &[Vec<&HirPat>], tys: &[Ty]) -> R<Option<String>> {
+    /// Maranget のパターン行列網羅性アルゴリズム（細分化型・分岐事実による到達不能バリアント刈り込み付き）。
+    fn find_missing_pattern(
+        &mut self,
+        rows: &[Vec<&HirPat>],
+        tys: &[Ty],
+        syms: &[Option<SymTerm>],
+    ) -> R<Option<String>> {
         if tys.is_empty() {
             return Ok(if rows.is_empty() {
                 Some("_".into())
@@ -277,34 +286,59 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 None
             });
         }
-        if rows.is_empty() {
+        let head_full_ty = &tys[0];
+        let head_ty = head_full_ty.unrefine().clone();
+        let rest_tys = &tys[1..];
+        let head_sym_opt = syms.first().and_then(|s| s.clone());
+        let rest_syms: &[Option<SymTerm>] = if syms.is_empty() { &[] } else { &syms[1..] };
+
+        if rows.is_empty() && !matches!(head_ty, Ty::Enum(..)) {
             return Ok(Some(vec!["_"; tys.len()].join(", ")));
         }
 
-        let head_ty = tys[0].unrefine().clone();
-        let rest_tys = &tys[1..];
-        let all_wild = rows
-            .iter()
-            .all(|r| matches!(r[0].kind, HirPatKind::Wildcard | HirPatKind::Bind(..)));
-        if all_wild {
+        if !rows.is_empty()
+            && rows
+                .iter()
+                .all(|r| matches!(r[0].kind, HirPatKind::Wildcard | HirPatKind::Bind(..)))
+        {
             let next_rows: Vec<Vec<&HirPat>> = rows.iter().map(|r| r[1..].to_vec()).collect();
-            return Ok(self.find_missing_pattern(&next_rows, rest_tys)?.map(|m| {
-                if rest_tys.is_empty() {
-                    "_".into()
-                } else {
-                    format!("_, {m}")
-                }
-            }));
+            return Ok(self
+                .find_missing_pattern(&next_rows, rest_tys, rest_syms)?
+                .map(|m| {
+                    if rest_tys.is_empty() {
+                        "_".into()
+                    } else {
+                        format!("_, {m}")
+                    }
+                }));
         }
 
         match head_ty {
             Ty::Struct(sid, targs) => {
                 let info = self.g.ensure_mono_struct(sid, &targs)?;
                 let arity = info.fields.len();
-                let mut sub_tys: Vec<Ty> = info.fields.iter().map(|(_, t, _)| t.clone()).collect();
+                let piv_sym = head_sym_opt.unwrap_or_else(|| SymTerm::Var(self.g.fresh_sym_var()));
+                let saved = self.facts.len();
+                collect_type_facts(head_full_ty, &piv_sym, &mut self.facts);
+                let mut sub_tys: Vec<Ty> = Vec::with_capacity(arity + rest_tys.len());
+                let mut sub_syms: Vec<Option<SymTerm>> =
+                    Vec::with_capacity(arity + rest_syms.len());
+                for (fname, fty, _) in &info.fields {
+                    let fsym = SymTerm::Field(Rc::new(piv_sym.clone()), fname.clone());
+                    collect_type_facts(fty, &fsym, &mut self.facts);
+                    sub_tys.push(fty.clone());
+                    sub_syms.push(Some(fsym));
+                }
+                if self.g.prover.is_unsat(&self.facts) {
+                    self.facts.truncate(saved);
+                    return Ok(None);
+                }
                 sub_tys.extend_from_slice(rest_tys);
+                sub_syms.extend_from_slice(rest_syms);
                 let spec_rows = specialize_struct_rows(rows, arity);
-                if let Some(m) = self.find_missing_pattern(&spec_rows, &sub_tys)? {
+                let res = self.find_missing_pattern(&spec_rows, &sub_tys, &sub_syms)?;
+                self.facts.truncate(saved);
+                if let Some(m) = res {
                     let sname = &self.g.struct_names[&sid];
                     return Ok(Some(format!("{sname}({m})")));
                 }
@@ -312,16 +346,49 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             Ty::Enum(eid, targs) => {
                 let info = self.g.ensure_mono_enum(eid, &targs)?;
+                let piv_sym = head_sym_opt.unwrap_or_else(|| SymTerm::Var(self.g.fresh_sym_var()));
                 for (v_idx, vinfo) in info.variants.iter().enumerate() {
+                    let raw_vname = self.g.enums_hir[&eid].variants[v_idx].name.clone();
+                    let is_record = self.g.enums_hir[&eid].variants[v_idx].is_record;
+                    let saved = self.facts.len();
+                    collect_type_facts(head_full_ty, &piv_sym, &mut self.facts);
+                    self.facts.push(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(piv_sym.clone())),
+                        SymTerm::Str(raw_vname.as_str().into()),
+                    ));
                     let arity = vinfo.fields.len();
-                    let mut sub_tys: Vec<Ty> =
-                        vinfo.fields.iter().map(|(_, t, _)| t.clone()).collect();
+                    let mut sub_tys: Vec<Ty> = Vec::with_capacity(arity + rest_tys.len());
+                    let mut sub_syms: Vec<Option<SymTerm>> =
+                        Vec::with_capacity(arity + rest_syms.len());
+                    for (fname, fty, _) in &vinfo.fields {
+                        let fsym = SymTerm::Field(Rc::new(piv_sym.clone()), fname.clone());
+                        collect_type_facts(fty, &fsym, &mut self.facts);
+                        sub_tys.push(fty.clone());
+                        sub_syms.push(Some(fsym));
+                    }
+                    if self.g.prover.is_unsat(&self.facts) {
+                        self.facts.truncate(saved);
+                        continue;
+                    }
                     sub_tys.extend_from_slice(rest_tys);
+                    sub_syms.extend_from_slice(rest_syms);
                     let spec_rows = specialize_variant_rows(rows, v_idx, arity);
-                    if let Some(m) = self.find_missing_pattern(&spec_rows, &sub_tys)? {
+                    let res = self.find_missing_pattern(&spec_rows, &sub_tys, &sub_syms)?;
+                    self.facts.truncate(saved);
+                    if let Some(m) = res {
                         let vname = &vinfo.name;
                         let witness = if arity == 0 {
                             vname.clone()
+                        } else if is_record {
+                            let subs: Vec<&str> = m.split(", ").take(arity).collect();
+                            let pairs: Vec<String> = vinfo
+                                .fields
+                                .iter()
+                                .zip(subs)
+                                .map(|((fnm, _, _), sv)| format!("{fnm}: {sv}"))
+                                .collect();
+                            format!("{vname} {{ {} }}", pairs.join(", "))
                         } else {
                             let subs: Vec<&str> = m.split(", ").take(arity).collect();
                             format!("{vname}({})", subs.join(", "))
@@ -333,8 +400,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             Ty::Bool => {
                 for b in [true, false] {
+                    let saved = self.facts.len();
+                    if let Some(ref ps) = head_sym_opt {
+                        self.facts
+                            .push(SymTerm::cmp(CmpOp::Eq, ps.clone(), SymTerm::Bool(b)));
+                        if self.g.prover.is_unsat(&self.facts) {
+                            self.facts.truncate(saved);
+                            continue;
+                        }
+                    }
                     let spec = specialize_bool_rows(rows, b);
-                    if let Some(m) = self.find_missing_pattern(&spec, rest_tys)? {
+                    let res = self.find_missing_pattern(&spec, rest_tys, rest_syms)?;
+                    self.facts.truncate(saved);
+                    if let Some(m) = res {
                         let head = b.to_string();
                         return Ok(Some(if rest_tys.is_empty() {
                             head
@@ -357,18 +435,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
                 for n in seen_ints {
                     let spec = specialize_int_rows(rows, n);
-                    if let Some(m) = self.find_missing_pattern(&spec, rest_tys)? {
+                    if let Some(m) = self.find_missing_pattern(&spec, rest_tys, rest_syms)? {
                         return Ok(Some(format!("{n}, {m}")));
                     }
                 }
                 for s in seen_strs {
                     let spec = specialize_str_rows(rows, &s);
-                    if let Some(m) = self.find_missing_pattern(&spec, rest_tys)? {
+                    if let Some(m) = self.find_missing_pattern(&spec, rest_tys, rest_syms)? {
                         return Ok(Some(format!("'{s}', {m}")));
                     }
                 }
                 let def_rows = default_rows(rows);
-                if let Some(m) = self.find_missing_pattern(&def_rows, rest_tys)? {
+                if let Some(m) = self.find_missing_pattern(&def_rows, rest_tys, rest_syms)? {
                     return Ok(Some(if rest_tys.is_empty() {
                         "_".into()
                     } else {
@@ -379,7 +457,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             _ => {
                 let def_rows = default_rows(rows);
-                self.find_missing_pattern(&def_rows, rest_tys)
+                self.find_missing_pattern(&def_rows, rest_tys, rest_syms)
             }
         }
     }
@@ -490,13 +568,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let mut arm_rep = PhysicalRep::Never;
                 for (v_idx, vinfo) in info.variants.iter().enumerate() {
                     let saved_facts = self.facts.len();
+                    let raw_vname = self.g.enums_hir[&eid].variants[v_idx].name.clone();
+                    collect_type_facts(&piv.ty, &piv.sym, &mut self.facts);
+                    self.facts.push(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(piv.sym.clone())),
+                        SymTerm::Str(raw_vname.as_str().into()),
+                    ));
                     let mut bindings = Vec::with_capacity(vinfo.fields.len());
                     let mut field_occs = Vec::with_capacity(vinfo.fields.len());
-                    for (_, fty, frep) in &vinfo.fields {
+                    for (fname, fty, frep) in &vinfo.fields {
                         let flocal = self.g.fresh_core_local();
                         let fsv = self.g.fresh_sym_var();
-                        let fsym = SymTerm::Var(fsv);
+                        let fsym = if *fty.unrefine() == Ty::Float {
+                            SymTerm::FloatVar(fsv)
+                        } else {
+                            SymTerm::Var(fsv)
+                        };
                         collect_type_facts(fty, &fsym, &mut self.facts);
+                        self.g.emit_struct_field_facts(
+                            &piv.sym,
+                            fname,
+                            fty,
+                            &fsym,
+                            &mut self.facts,
+                        );
                         bindings.push((Some(flocal), frep.clone()));
                         field_occs.push(Occ {
                             local_id: flocal,
@@ -720,7 +816,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut added_ids = Vec::with_capacity(binds.len());
         for (hid, name, occ) in binds {
             let cid = self.g.fresh_core_local();
-            let st = if matches!(occ.ty.unrefine(), Ty::Struct(..)) {
+            let st = if matches!(occ.ty.unrefine(), Ty::Struct(..) | Ty::Enum(..)) {
                 collect_type_facts(&occ.ty, &occ.sym, &mut self.facts);
                 occ.sym.clone()
             } else {

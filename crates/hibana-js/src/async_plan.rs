@@ -200,7 +200,9 @@ impl AsyncPlan {
                 s: a, needle: b, ..
             }
             | ExprKind::RefSet { cell: a, value: b }
-            | ExprKind::VecGet { vec: a, index: b }
+            | ExprKind::VecGet {
+                vec: a, index: b, ..
+            }
             | ExprKind::VecPush { vec: a, elem: b } => {
                 self.expr_awaits(program, a) || self.expr_awaits(program, b)
             }
@@ -213,6 +215,7 @@ impl AsyncPlan {
                 vec: a,
                 index: b,
                 elem: c,
+                ..
             } => {
                 self.expr_awaits(program, a)
                     || self.expr_awaits(program, b)
@@ -390,7 +393,9 @@ fn scan_nested_in_expr(program: &Program, expr: &Expr, plan: &mut AsyncPlan) -> 
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             if scan_nested_in_expr(program, a, plan) {
                 changed = true;
@@ -408,6 +413,7 @@ fn scan_nested_in_expr(program: &Program, expr: &Expr, plan: &mut AsyncPlan) -> 
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,

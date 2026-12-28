@@ -174,6 +174,7 @@ pub struct EnumDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnumVariantDecl {
     pub name: String,
+    pub is_record: bool,
     pub fields: Vec<(String, TypeExpr)>,
     pub span: Span,
 }

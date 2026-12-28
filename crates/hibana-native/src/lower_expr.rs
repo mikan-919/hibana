@@ -347,20 +347,26 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 let sp = self.lower_expr(s)?;
                 Ok(self.b.call_gpr(self.m.syms.rt_str_len, vec![sp]))
             }
-            ExprKind::VecGet { vec, index } => {
+            ExprKind::VecGet {
+                vec,
+                index,
+                proven_in_bounds,
+            } => {
                 let vp = self.lower_expr(vec)?;
                 let idx = self.lower_expr(index)?;
-                let len = self.b.load(vp, 0, MemWidth::U64);
-                let oob = self.b.new_block();
-                let ok = self.b.new_block();
-                self.b.br_cmp(Cond::Lt, idx, self.b.iconst(0), oob);
-                self.b.br_cmp(Cond::Ge, idx, len, oob);
-                self.b.jmp(ok);
+                if !*proven_in_bounds {
+                    let len = self.b.load(vp, 0, MemWidth::U64);
+                    let oob = self.b.new_block();
+                    let ok = self.b.new_block();
+                    self.b.br_cmp(Cond::Lt, idx, self.b.iconst(0), oob);
+                    self.b.br_cmp(Cond::Ge, idx, len, oob);
+                    self.b.jmp(ok);
 
-                self.b.switch_to(oob);
-                self.emit_trap_msg(self.m.pool.msg_vec_oob, line);
+                    self.b.switch_to(oob);
+                    self.emit_trap_msg(self.m.pool.msg_vec_oob, line);
 
-                self.b.switch_to(ok);
+                    self.b.switch_to(ok);
+                }
                 let data = self.b.load(vp, 16, MemWidth::U64);
                 if vec_elem_stride(&expr.rep) == 1 {
                     Ok(self.b.load(self.b.add(data, idx), 0, MemWidth::U8))
@@ -378,7 +384,9 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                     .b
                     .call_gpr(self.m.syms.rt_vec_push, vec![vp, stride, ebits]))
             }
-            ExprKind::VecSet { vec, index, elem } => {
+            ExprKind::VecSet {
+                vec, index, elem, ..
+            } => {
                 let vp = self.lower_expr(vec)?;
                 let idx = self.lower_expr(index)?;
                 let ev = self.lower_expr(elem)?;

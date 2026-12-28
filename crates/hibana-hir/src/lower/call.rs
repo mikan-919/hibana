@@ -443,9 +443,13 @@ impl LowerCtx {
             CtorRef::Variant {
                 enum_id,
                 variant_index,
+                is_record,
                 field_count,
                 ..
             } => {
+                if is_record {
+                    return self.err("レコード構築子は { ... } で構築してください", span);
+                }
                 if args.len() != field_count {
                     return self.err("構築子の引数数が一致しません", span);
                 }

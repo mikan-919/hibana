@@ -219,7 +219,9 @@ fn collect_callees_expr(e: &Expr, out: &mut Vec<FnId>) {
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             collect_callees_expr(a, out);
             collect_callees_expr(b, out);
@@ -233,6 +235,7 @@ fn collect_callees_expr(e: &Expr, out: &mut Vec<FnId>) {
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,

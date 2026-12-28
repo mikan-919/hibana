@@ -463,6 +463,50 @@ impl<'a> GlobalCtx<'a> {
                     span,
                 );
                 expr_to_block(ir_ok(res_enum, res_rep, lit, span), res_rep.clone())
+            } else if hen.variants[v_idx].is_record {
+                let mut f_stmts = Vec::with_capacity(mv.fields.len());
+                let mut f_exprs = Vec::with_capacity(mv.fields.len());
+                for (fname, fty, frep) in &mv.fields {
+                    let f_path = ir_cats(
+                        vec![path_expr.clone(), ir_str(format!(".{fname}"), span)],
+                        span,
+                    );
+                    let fval = self.decode_obj_field_expr(
+                        ir_local(pairs_id, pairs_vec_rep.clone(), span),
+                        fname,
+                        f_path,
+                        fty,
+                        frep,
+                        res_enum,
+                        res_rep,
+                        meta,
+                        span,
+                    )?;
+                    let flocal = self.fresh_core_local();
+                    f_stmts.push(ir_let(
+                        flocal,
+                        &format!("$jer_{fname}"),
+                        false,
+                        frep.clone(),
+                        fval,
+                        span,
+                    ));
+                    f_exprs.push(ir_local(flocal, frep.clone(), span));
+                }
+                let lit = Expr::new(
+                    ExprKind::EnumLit {
+                        enum_id: mono_en.core_id,
+                        variant_index: v_idx,
+                        fields: f_exprs,
+                    },
+                    en_rep.clone(),
+                    span,
+                );
+                Block {
+                    stmts: f_stmts,
+                    tail: Some(Box::new(ir_ok(res_enum, res_rep, lit, span))),
+                    rep: res_rep.clone(),
+                }
             } else if mv.fields.len() == 1 {
                 let (_, fty, frep) = &mv.fields[0];
                 let val_path = ir_cats(vec![path_expr.clone(), ir_str(".value", span)], span);

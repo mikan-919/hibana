@@ -261,7 +261,11 @@ impl<'a> GlobalCtx<'a> {
                         ir_str("type", span),
                         jv_var(4, vec![ir_str(raw_vname, span)]),
                     )];
-                    if enc_fields.len() == 1 {
+                    if hen.variants[v_idx].is_record {
+                        for ((fname, _, _), enc_f) in mv.fields.iter().zip(enc_fields) {
+                            obj_pairs.push(mk_pair(ir_str(fname.clone(), span), enc_f));
+                        }
+                    } else if enc_fields.len() == 1 {
                         obj_pairs.push(mk_pair(ir_str("value", span), enc_fields.pop().unwrap()));
                     } else if enc_fields.len() >= 2 {
                         let arr_vec = Expr::new(

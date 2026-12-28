@@ -139,7 +139,11 @@ fn collect_atom_tags(t: &SymTerm, out: &mut HashSet<u64>) {
             out.insert((3u64 << 32) | u64::from(*id));
         }
         SymTerm::Int(_) | SymTerm::FloatBits(_) | SymTerm::Bool(_) | SymTerm::Str(_) => {}
-        SymTerm::Neg(x) | SymTerm::Not(x) | SymTerm::Len(x) | SymTerm::Field(x, _) => {
+        SymTerm::Neg(x)
+        | SymTerm::Not(x)
+        | SymTerm::Len(x)
+        | SymTerm::VariantTag(x)
+        | SymTerm::Field(x, _) => {
             collect_atom_tags(x, out);
         }
         SymTerm::App(_, args) => {
@@ -209,6 +213,10 @@ fn hash_term_alpha(t: &SymTerm, alpha: &mut AlphaMap, h: &mut Hasher128) {
         }
         SymTerm::Len(x) => {
             h.write_u8(7);
+            hash_term_alpha(x, alpha, h);
+        }
+        SymTerm::VariantTag(x) => {
+            h.write_u8(21);
             hash_term_alpha(x, alpha, h);
         }
         SymTerm::Field(x, fname) => {

@@ -509,7 +509,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("const {tmp} = {code};"));
                 tmp
             }
-            ExprKind::VecGet { vec, index } => {
+            ExprKind::VecGet { vec, index, .. } => {
                 let v = self.emit_expr(vec, ctx_var);
                 let idx = self.emit_expr(index, ctx_var);
                 let idx_num = if index.rep.as_int().is_some_and(IntRep::is_js_bigint) {
@@ -537,7 +537,9 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("const {tmp} = {code};"));
                 tmp
             }
-            ExprKind::VecSet { vec, index, elem } => {
+            ExprKind::VecSet {
+                vec, index, elem, ..
+            } => {
                 let v = self.emit_expr(vec, ctx_var);
                 let idx = self.emit_expr(index, ctx_var);
                 let el = self.emit_expr(elem, ctx_var);

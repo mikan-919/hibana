@@ -11,16 +11,16 @@ pub struct Set<K> {
     items: Vec<K>,
 }
 
-pub fn Map::empty<K, V>() -> Map<K, V> with {} {
+pub fn Map::empty<K, V>() -> Map<K, V>[r -> len(r) == 0] with {} {
     let es: Vec<Pair<K, V>> = []
     Map { entries: es }
 }
 
-pub fn Map::len<K, V>(m: Map<K, V>) -> int[n -> n >= 0] with {} {
+pub fn Map::len<K, V>(m: Map<K, V>) -> int[n -> n >= 0 && n == len(m)] with {} {
     len(m.entries)
 }
 
-pub fn Map::is_empty<K, V>(m: Map<K, V>) -> bool with {} {
+pub fn Map::is_empty<K, V>(m: Map<K, V>) -> bool[b -> b == (len(m) == 0)] with {} {
     len(m.entries) == 0
 }
 
@@ -33,7 +33,7 @@ pub fn Map::get<K: Eq, V>(m: Map<K, V>, key: K) -> Option<V> with {} {
     None
 }
 
-pub fn Map::contains_key<K: Eq, V>(m: Map<K, V>, key: K) -> bool with {} {
+pub fn Map::contains_key<K: Eq, V>(m: Map<K, V>, key: K) -> bool[b -> !b || len(m) > 0] with {} {
     for p in m.entries {
         if p.first.eq(key) {
             return true
@@ -42,7 +42,7 @@ pub fn Map::contains_key<K: Eq, V>(m: Map<K, V>, key: K) -> bool with {} {
     false
 }
 
-pub fn Map::insert<K: Eq, V>(m: Map<K, V>, key: K, val: V) -> Map<K, V> with {} {
+pub fn Map::insert<K: Eq, V>(m: Map<K, V>, key: K, val: V) -> Map<K, V>[r -> (len(m) > 0 && len(r) == len(m)) || len(r) == len(m) + 1] with {} {
     let mut i: int[k -> k >= 0] = 0
     while i < len(m.entries) {
         let p = m.entries[i]
@@ -57,7 +57,7 @@ pub fn Map::insert<K: Eq, V>(m: Map<K, V>, key: K, val: V) -> Map<K, V> with {} 
     }
 }
 
-pub fn Map::remove<K: Eq, V>(m: Map<K, V>, key: K) -> Map<K, V> with {} {
+pub fn Map::remove<K: Eq, V>(m: Map<K, V>, key: K) -> Map<K, V>[r -> len(r) <= len(m)] with {} {
     let mut out: Vec<Pair<K, V>> = []
     let mut found = false
     for p in m.entries {
@@ -73,7 +73,7 @@ pub fn Map::remove<K: Eq, V>(m: Map<K, V>, key: K) -> Map<K, V> with {} {
     Map { entries: out }
 }
 
-pub fn Map::keys<K, V>(m: Map<K, V>) -> Vec<K> with {} {
+pub fn Map::keys<K, V>(m: Map<K, V>) -> Vec<K>[r -> len(r) == len(m)] with {} {
     let mut out: Vec<K> = []
     for p in m.entries {
         out = push(out, p.first)
@@ -81,7 +81,7 @@ pub fn Map::keys<K, V>(m: Map<K, V>) -> Vec<K> with {} {
     out
 }
 
-pub fn Map::values<K, V>(m: Map<K, V>) -> Vec<V> with {} {
+pub fn Map::values<K, V>(m: Map<K, V>) -> Vec<V>[r -> len(r) == len(m)] with {} {
     let mut out: Vec<V> = []
     for p in m.entries {
         out = push(out, p.second)
@@ -89,7 +89,7 @@ pub fn Map::values<K, V>(m: Map<K, V>) -> Vec<V> with {} {
     out
 }
 
-pub fn Map::entries<K, V>(m: Map<K, V>) -> Vec<Pair<K, V>> with {} {
+pub fn Map::entries<K, V>(m: Map<K, V>) -> Vec<Pair<K, V>>[r -> len(r) == len(m)] with {} {
     m.entries
 }
 
@@ -136,20 +136,20 @@ impl<K: Display, V: Display> Display for Map<K, V> {
     }
 }
 
-pub fn Set::empty<K>() -> Set<K> with {} {
+pub fn Set::empty<K>() -> Set<K>[r -> len(r) == 0] with {} {
     let xs: Vec<K> = []
     Set { items: xs }
 }
 
-pub fn Set::len<K>(s: Set<K>) -> int[n -> n >= 0] with {} {
+pub fn Set::len<K>(s: Set<K>) -> int[n -> n >= 0 && n == len(s)] with {} {
     len(s.items)
 }
 
-pub fn Set::is_empty<K>(s: Set<K>) -> bool with {} {
+pub fn Set::is_empty<K>(s: Set<K>) -> bool[b -> b == (len(s) == 0)] with {} {
     len(s.items) == 0
 }
 
-pub fn Set::contains<K: Eq>(s: Set<K>, item: K) -> bool with {} {
+pub fn Set::contains<K: Eq>(s: Set<K>, item: K) -> bool[b -> !b || len(s) > 0] with {} {
     for x in s.items {
         if x.eq(item) {
             return true
@@ -158,7 +158,7 @@ pub fn Set::contains<K: Eq>(s: Set<K>, item: K) -> bool with {} {
     false
 }
 
-pub fn Set::insert<K: Eq>(s: Set<K>, item: K) -> Set<K> with {} {
+pub fn Set::insert<K: Eq>(s: Set<K>, item: K) -> Set<K>[r -> (len(s) > 0 && len(r) == len(s)) || len(r) == len(s) + 1] with {} {
     if Set::contains(s, item) {
         return s
     }
@@ -167,7 +167,7 @@ pub fn Set::insert<K: Eq>(s: Set<K>, item: K) -> Set<K> with {} {
     }
 }
 
-pub fn Set::remove<K: Eq>(s: Set<K>, item: K) -> Set<K> with {} {
+pub fn Set::remove<K: Eq>(s: Set<K>, item: K) -> Set<K>[r -> len(r) <= len(s)] with {} {
     let mut out: Vec<K> = []
     let mut found = false
     for x in s.items {
@@ -183,11 +183,11 @@ pub fn Set::remove<K: Eq>(s: Set<K>, item: K) -> Set<K> with {} {
     Set { items: out }
 }
 
-pub fn Set::values<K>(s: Set<K>) -> Vec<K> with {} {
+pub fn Set::values<K>(s: Set<K>) -> Vec<K>[r -> len(r) == len(s)] with {} {
     s.items
 }
 
-pub fn Set::to_vec<K>(s: Set<K>) -> Vec<K> with {} {
+pub fn Set::to_vec<K>(s: Set<K>) -> Vec<K>[r -> len(r) == len(s)] with {} {
     s.items
 }
 

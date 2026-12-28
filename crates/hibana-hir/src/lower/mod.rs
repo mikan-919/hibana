@@ -54,6 +54,7 @@ pub(crate) enum CtorRef {
         enum_id: HirEnumId,
         variant_index: usize,
         is_pub: bool,
+        is_record: bool,
         field_count: usize,
     },
 }
@@ -114,6 +115,8 @@ pub(crate) fn lower_modules(bundle: LoadedBundle) -> R<HirProgram> {
     Ok(hir)
 }
 
+pub(crate) type EnumVariantsMeta = (String, Vec<(String, bool /* is_record */, Vec<String>)>);
+
 pub(crate) struct LowerCtx {
     pub(crate) sources: Vec<SourceFile>,
     pub(crate) std_mod_id: ModuleId,
@@ -124,7 +127,7 @@ pub(crate) struct LowerCtx {
     pub(crate) imports: HashMap<ModuleId, ModuleImportScope>,
 
     pub(crate) struct_fields_meta: HashMap<HirStructId, (String, bool /* is_tuple */, Vec<String>)>,
-    pub(crate) enum_variants_meta: HashMap<HirEnumId, (String, Vec<(String, usize)>)>,
+    pub(crate) enum_variants_meta: HashMap<HirEnumId, EnumVariantsMeta>,
     pub(crate) trait_methods: HashMap<TraitId, Vec<String>>,
     pub(crate) trait_is_cap: HashMap<TraitId, bool>,
     pub(crate) trait_visibility: HashMap<TraitId, (ModuleId, bool /* is_pub */)>,
@@ -453,13 +456,15 @@ impl LowerCtx {
         {
             return Ok(tref);
         }
-        for (&mid, exp) in &self.exports {
-            if mid != from_mod
-                && !self.builtin_lib_mods.contains(&mid)
-                && let Some(&tref) = exp.types.get(name)
-                && !tref.is_pub()
-            {
-                return self.err(format!("型 {name} は非公開です"), span);
+        if !self.builtin_lib_mods.contains(&from_mod) {
+            for (&mid, exp) in &self.exports {
+                if mid != from_mod
+                    && !self.builtin_lib_mods.contains(&mid)
+                    && let Some(&tref) = exp.types.get(name)
+                    && !tref.is_pub()
+                {
+                    return self.err(format!("型 {name} は非公開です"), span);
+                }
             }
         }
         self.err(format!("未定義の型: {name}"), span)
@@ -507,13 +512,15 @@ impl LowerCtx {
             }
             return Ok((cands[0].1, cands[0].2));
         }
-        for (&mid, exp) in &self.exports {
-            if mid != from_mod
-                && !self.builtin_lib_mods.contains(&mid)
-                && let Some(&(_, is_pub, _)) = exp.traits.get(name)
-                && !is_pub
-            {
-                return self.err(format!("トレイト {name} は非公開です"), span);
+        if !self.builtin_lib_mods.contains(&from_mod) {
+            for (&mid, exp) in &self.exports {
+                if mid != from_mod
+                    && !self.builtin_lib_mods.contains(&mid)
+                    && let Some(&(_, is_pub, _)) = exp.traits.get(name)
+                    && !is_pub
+                {
+                    return self.err(format!("トレイト {name} は非公開です"), span);
+                }
             }
         }
         self.err(format!("未定義のトレイト: {name}"), span)
@@ -543,13 +550,15 @@ impl LowerCtx {
         {
             return Ok(Some(cref));
         }
-        for (&mid, exp) in &self.exports {
-            if mid != from_mod
-                && !self.builtin_lib_mods.contains(&mid)
-                && let Some(&cref) = exp.ctors.get(name)
-                && !cref.is_pub()
-            {
-                return self.err(format!("構築子 {name} は非公開です"), span);
+        if !self.builtin_lib_mods.contains(&from_mod) {
+            for (&mid, exp) in &self.exports {
+                if mid != from_mod
+                    && !self.builtin_lib_mods.contains(&mid)
+                    && let Some(&cref) = exp.ctors.get(name)
+                    && !cref.is_pub()
+                {
+                    return self.err(format!("構築子 {name} は非公開です"), span);
+                }
             }
         }
         Ok(None)

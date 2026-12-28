@@ -275,7 +275,7 @@ impl<'a> Evaluator<'a> {
                 Flow::Normal(_) => Err(Error::new("String 型が必要です").at(span)),
                 other => Ok(other),
             },
-            ExprKind::VecGet { vec, index } => {
+            ExprKind::VecGet { vec, index, .. } => {
                 let xs = match self.eval_expr(vec, locals, ctx)? {
                     Flow::Normal(Value::Vec(xs)) => xs,
                     Flow::Normal(_) => return Err(Error::new("Vec 型が必要です").at(span)),
@@ -304,7 +304,9 @@ impl<'a> Evaluator<'a> {
                 };
                 Ok(Flow::Normal(Value::Vec(xs.push(v))))
             }
-            ExprKind::VecSet { vec, index, elem } => {
+            ExprKind::VecSet {
+                vec, index, elem, ..
+            } => {
                 let xs = match self.eval_expr(vec, locals, ctx)? {
                     Flow::Normal(Value::Vec(xs)) => xs,
                     Flow::Normal(_) => return Err(Error::new("Vec 型が必要です").at(span)),

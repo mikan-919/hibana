@@ -300,13 +300,24 @@ impl LowerCtx {
                                 );
                             }
                             let mut fields = Vec::with_capacity(v.fields.len());
+                            let mut seen_f = HashSet::new();
                             for (fname, fty) in &v.fields {
+                                if !seen_f.insert(fname.clone()) {
+                                    return self.err(
+                                        format!(
+                                            "構築子 {}::{} のフィールド {} が重複しています",
+                                            d.name, v.name, fname
+                                        ),
+                                        v.span,
+                                    );
+                                }
                                 let hty = self.lower_type(fty)?;
                                 all_ftys.push(hty.clone());
                                 fields.push((fname.clone(), hty));
                             }
                             variants.push(HirVariant {
                                 name: v.name.clone(),
+                                is_record: v.is_record,
                                 fields,
                                 span: v.span,
                             });

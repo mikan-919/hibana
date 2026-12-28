@@ -234,6 +234,7 @@ impl LowerCtx {
                         CtorRef::Variant {
                             enum_id,
                             variant_index,
+                            is_record: false,
                             field_count: 0,
                             ..
                         } => HirPatKind::Variant {
@@ -241,6 +242,20 @@ impl LowerCtx {
                             variant_index,
                             fields: Vec::new(),
                         },
+                        CtorRef::Variant {
+                            is_record: true, ..
+                        } => {
+                            if !allow_bind {
+                                return self.err(
+                                    format!(
+                                        "レコード構築子パターン {name} は {name} {{ ... }} で分解してください"
+                                    ),
+                                    span,
+                                );
+                            }
+                            let id = self.bind_local(name.clone(), *ctx, false);
+                            HirPatKind::Bind(id, name.clone())
+                        }
                         CtorRef::TupleStruct {
                             struct_id,
                             arity: 0,
@@ -270,6 +285,7 @@ impl LowerCtx {
                     CtorRef::Variant {
                         enum_id,
                         variant_index,
+                        is_record: false,
                         field_count: 0,
                         ..
                     } => HirPatKind::Variant {
@@ -277,6 +293,17 @@ impl LowerCtx {
                         variant_index,
                         fields: Vec::new(),
                     },
+                    CtorRef::Variant {
+                        is_record: true, ..
+                    } => {
+                        let label = path.join("::");
+                        return self.err(
+                            format!(
+                                "レコード構築子パターン {label} は {label} {{ ... }} で分解してください"
+                            ),
+                            span,
+                        );
+                    }
                     CtorRef::TupleStruct {
                         struct_id,
                         arity: 0,
@@ -316,9 +343,14 @@ impl LowerCtx {
                     CtorRef::Variant {
                         enum_id,
                         variant_index,
+                        is_record,
                         field_count,
                         ..
                     } => {
+                        if is_record {
+                            return self
+                                .err("レコード構築子パターンは { ... } で分解してください", span);
+                        }
                         if hargs.len() != field_count {
                             return self.err("構築子パターンの引数数が一致しません", span);
                         }
@@ -331,6 +363,70 @@ impl LowerCtx {
                 }
             }
             PatKind::Struct { path, ctx, fields } => {
+                if let Some(cref) = self.lookup_ctor_path_ctx(*ctx, path, span)? {
+                    match cref {
+                        CtorRef::Variant {
+                            enum_id,
+                            variant_index,
+                            is_record,
+                            ..
+                        } => {
+                            let label = path.join("::");
+                            if !is_record {
+                                return self.err(
+                                    format!(
+                                        "構築子パターン {label} は {label}(...) で分解してください"
+                                    ),
+                                    span,
+                                );
+                            }
+                            let (ename, vars) = self.enum_variants_meta[&enum_id].clone();
+                            let (vname, _, decl_fnames) = &vars[variant_index];
+                            let mut ordered: Vec<Option<HirPat>> = vec![None; decl_fnames.len()];
+                            for (fname, fpat) in fields {
+                                let Some(idx) = decl_fnames.iter().position(|n| n == fname) else {
+                                    return self.err(
+                                        format!(
+                                            "構築子 {ename}::{vname} にフィールド {fname} はありません"
+                                        ),
+                                        span,
+                                    );
+                                };
+                                if ordered[idx].is_some() {
+                                    return self.err(
+                                        format!("パターン内のフィールド {fname} が重複しています"),
+                                        span,
+                                    );
+                                }
+                                ordered[idx] = Some(self.lower_pat(fpat, true)?);
+                            }
+                            let final_fields = ordered
+                                .into_iter()
+                                .map(|opt| {
+                                    opt.unwrap_or(HirPat {
+                                        kind: HirPatKind::Wildcard,
+                                        span,
+                                    })
+                                })
+                                .collect();
+                            return Ok(HirPat {
+                                kind: HirPatKind::Variant {
+                                    enum_id,
+                                    variant_index,
+                                    fields: final_fields,
+                                },
+                                span,
+                            });
+                        }
+                        CtorRef::TupleStruct { .. } => {
+                            let label = path.join("::");
+                            return self.err(
+                                format!("タプル構造体 {label} は {label}(...) で分解してください"),
+                                span,
+                            );
+                        }
+                    }
+                }
                 let (module, sname) = split_path_mod_and_name(path, span, &self.sources)?;
                 let TypeDefRef::Struct(struct_id, _, _, is_tuple) =
                     self.lookup_type_def_ctx(*ctx, module, sname, span)?

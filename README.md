@@ -1,6 +1,6 @@
 # hibana
 
-hibana（v0.6）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（プリミティブ・`String`・`Vec<T>` に加え `Range[r -> r.lo <= r.hi]` のような構造体フィールド横断不変条件を純 Rust の無限精度区間・線形整数算術・厳密有理数・文字列長ソルバと McCormick 包絡でコンパイル時に証明し、物理表現へアンボクシングします）、`verify` と `.spec.hb` によるゼロコスト形式検証と具体反例生成、細分化型バリデータ内蔵・JSON Schema (Draft 2020-12) コンパイル時自動導出付きの `std::json`（`encode<T>` / `decode<T>` / `schema<T>` / `schema_str<T>`）および `.sql` 直接インポート（単一列・複数列テーブル `CHECK` 細分化型変換と `std::sql::SqlDb`）、UFCS、`trait` と分離された単相化ジェネリック `capability`（`with ... in` と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロ、および `.hb` / `.spec.hb` / `.sql` を横断する内蔵 Language Server（`hibana lsp`）を備えます。
+hibana（v0.6）は外部クレート依存ゼロの純 Rust（Rust 2024）で実装した静的型付けプログラミング言語です。細分化型（プリミティブ・`String`・`Vec<T>`・`Set<K>`・`Map<K, V>`・`struct`・レコードバリアント付き `enum` のバリアント/フィールド不変条件と帰納的ループ長・添字境界を純 Rust の無限精度区間・線形整数算術・厳密有理数・文字列長ソルバと McCormick 包絡でコンパイル時に証明し、物理表現アンボクシングおよび WASM/Native 境界検査除去を行います）、`verify` と `.spec.hb` によるゼロコスト形式検証と具体反例生成、細分化型バリデータ内蔵・JSON Schema (Draft 2020-12) コンパイル時自動導出付きの `std::json`（`encode<T>` / `decode<T>` / `schema<T>` / `schema_str<T>`）および `.sql` 直接インポート（単一列・複数列テーブル `CHECK` 細分化型変換と `std::sql::SqlDb`）、UFCS、`trait` と分離された単相化ジェネリック `capability`（`with ... in` と色なし非同期）、クロージャを貫通する `?` / `try` エラー処理、単相化ジェネリクス、衛生構文マクロ、および `.hb` / `.spec.hb` / `.sql` を横断する内蔵 Language Server（`hibana lsp`）を備えます。
 
 単一の型付き中間表現（`Typed Core IR`）から、インタプリタ・JavaScript（ESM）・WebAssembly・x86-64 ネイティブ実行ファイル（外部リンカ不要の Linux 静的 ELF64 および Windows PE32+ `.exe`）の 4 系統すべてへ同一の意味論で出力します。
 
@@ -40,7 +40,7 @@ GitHub Releases からホスト環境向けのプリビルドバイナリと `SH
 curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | sh
 
 # バージョンまたは配置先を指定する場合
-curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.6.3 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/mikan-919/hibana/main/install.sh | HIBANA_VERSION=v0.6.4 HIBANA_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 ### GitHub Releases（Windows `.exe` / Linux / macOS）

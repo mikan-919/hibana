@@ -255,6 +255,7 @@ impl<'a> Parser<'a> {
                 while !self.is_punct("}") && !self.at_eof() {
                     let (vname, vstart) = self.expect_ident()?;
                     let mut vend = vstart;
+                    let mut is_record = false;
                     let mut fields = Vec::new();
                     if !self.cur().nl_before && self.eat_punct("(") {
                         let mut idx = 0usize;
@@ -276,9 +277,20 @@ impl<'a> Parser<'a> {
                             }
                         }
                         vend = self.expect_punct(")")?;
+                    } else if !self.cur().nl_before && self.eat_punct("{") {
+                        is_record = true;
+                        while !self.is_punct("}") && !self.at_eof() {
+                            let (fname, _) = self.expect_ident()?;
+                            self.expect_punct(":")?;
+                            let fty = self.parse_type()?;
+                            fields.push((fname, fty));
+                            let _ = self.eat_punct(",") || self.eat_punct(";");
+                        }
+                        vend = self.expect_punct("}")?;
                     }
                     variants.push(EnumVariantDecl {
                         name: vname,
+                        is_record,
                         fields,
                         span: vstart.merge(vend),
                     });
