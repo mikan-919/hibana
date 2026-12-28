@@ -646,6 +646,14 @@ pub(crate) fn resolve_method_call_hover(
                     span: Span::default(),
                 }),
             ),
+            (HirTypeKind::Enum(..), "tag") => (
+                format!("fn tag(self: {}) -> String", tp.fmt_type(bt)),
+                Some(mk_ty(HirTypeKind::Str)),
+            ),
+            (HirTypeKind::Enum(..), "is") => (
+                format!("fn is(self: {}, variant: String) -> bool", tp.fmt_type(bt)),
+                Some(mk_ty(HirTypeKind::Bool)),
+            ),
             (_, "to_string") => (
                 format!("fn to_string(self: {}) -> String", tp.fmt_type(bt)),
                 Some(mk_ty(HirTypeKind::Str)),

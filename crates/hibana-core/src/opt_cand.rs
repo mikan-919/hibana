@@ -158,7 +158,9 @@ fn is_inline_safe_expr(
         | ExprKind::StrIndexOf {
             s: a, needle: b, ..
         }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             is_inline_safe_expr(a, assigned, callees) && is_inline_safe_expr(b, assigned, callees)
         }
@@ -171,6 +173,7 @@ fn is_inline_safe_expr(
             vec: a,
             index: b,
             elem: c,
+            ..
         } => {
             is_inline_safe_expr(a, assigned, callees)
                 && is_inline_safe_expr(b, assigned, callees)

@@ -1,7 +1,7 @@
 //! パス感度付きシンボリック実行エンジン（純粋関数の境界深さ付きインライン展開・SSA 局所状態・分岐分解・ADT/Vec 性質・反例診断）。
 
 use super::lemma::LemmaSummary;
-use super::sym_val::{ParamModelSpec, StrSym, SymVal, VecBase, VecOp, VecSym};
+use super::sym_val::{ParamModelSpec, StrSym, SymVal};
 use crate::decl::GlobalCtx;
 use crate::smt::{SymTerm, SymVar};
 use crate::ty::{SubstEnv, Ty};
@@ -235,7 +235,8 @@ impl<'g, 'a> SymEngine<'g, 'a> {
     ) -> R<Vec<SymOutcome>> {
         let mut active = vec![init_st];
         let mut exited = Vec::new();
-        let mutated = crate::effects::collect_mutated_locals_block(body);
+        let mut mutated = crate::effects::collect_mutated_locals_block(body);
+        crate::effects::collect_mutated_locals_expr(cond, &mut mutated);
 
         for _step in 0..MAX_LOOP_UNROLL {
             if active.is_empty() {
@@ -282,8 +283,21 @@ impl<'g, 'a> SymEngine<'g, 'a> {
             }
         }
 
-        // 有界展開上限を超えて残ったパスは、書き換え局所変数を抽象化（Havoc）して後続へ合流させる
+        // 有界展開上限を超えて残ったパスは、帰納的 Vec 長さ不変条件を保持しつつ抽象化（Havoc）して合流させる
         for mut st in active {
+            let local_snap: Vec<_> = st
+                .locals
+                .iter()
+                .map(|(k, (t, v))| (*k, t.clone(), v.clone()))
+                .collect();
+            let mut pre_tys = HashMap::with_capacity(local_snap.len());
+            let mut pre_syms = HashMap::with_capacity(local_snap.len());
+            for (k, t, v) in local_snap {
+                let ps = v.project_refinement_term(self.g, &mut st.facts);
+                pre_tys.insert(k, t);
+                pre_syms.insert(k, ps);
+            }
+            let mut post_syms = HashMap::with_capacity(mutated.len());
             for mid in &mutated {
                 if let Some((mty, _)) = st.locals.get(mid).cloned() {
                     let mut dummy_vars = Vec::new();
@@ -294,9 +308,15 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                         &mut dummy_vars,
                         1,
                     )?;
+                    let fs = fresh.project_refinement_term(self.g, &mut st.facts);
+                    post_syms.insert(*mid, fs);
                     st.locals.insert(*mid, (mty, fresh));
                 }
             }
+            let invs = crate::stmt_loop::infer_post_loop_vec_len_facts(
+                self.g, cond, body, &mutated, &pre_tys, &pre_syms, &post_syms,
+            );
+            st.facts.extend(invs);
             exited.push(SymOutcome::Value(st, Ty::Unit, SymVal::Unit));
         }
 
@@ -435,32 +455,99 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                         out.push(bo);
                         continue;
                     };
-                    let Ty::Struct(sid, targs) = bty.unrefine().clone() else {
-                        return self.g.err("フィールド参照は構造体にのみ使えます", span);
-                    };
-                    let mono = self.g.ensure_mono_struct(sid, &targs)?;
-                    let Some((_, fty, _)) = mono.fields.iter().find(|(n, _, _)| n == field) else {
-                        return self
-                            .g
-                            .err(format!("構造体にフィールド {field} はありません"), span);
-                    };
-                    let fval = match &bval {
-                        SymVal::Struct { fields: sfs, .. } => sfs
-                            .iter()
-                            .find(|(n, _)| n == field)
-                            .map(|(_, v)| v.clone())
-                            .unwrap_or(SymVal::Unit),
-                        SymVal::Opaque(_, bt) => {
-                            let ft = SymTerm::Field(Rc::new(bt.clone()), field.clone());
-                            match fty.unrefine() {
-                                Ty::Int => SymVal::Int(ft),
-                                Ty::Bool => SymVal::Bool(ft),
-                                _ => SymVal::Opaque(fty.clone(), ft),
+                    match bty.unrefine().clone() {
+                        Ty::Struct(sid, targs) => {
+                            let mono = self.g.ensure_mono_struct(sid, &targs)?;
+                            let Some((_, fty, _)) = mono.fields.iter().find(|(n, _, _)| n == field)
+                            else {
+                                return self
+                                    .g
+                                    .err(format!("構造体にフィールド {field} はありません"), span);
+                            };
+                            let fval = match &bval {
+                                SymVal::Struct { fields: sfs, .. } => sfs
+                                    .iter()
+                                    .find(|(n, _)| n == field)
+                                    .map(|(_, v)| v.clone())
+                                    .unwrap_or(SymVal::Unit),
+                                SymVal::Opaque(_, bt) => {
+                                    let ft = SymTerm::Field(Rc::new(bt.clone()), field.clone());
+                                    self.wrap_term_as_val(fty, ft)
+                                }
+                                _ => SymVal::Unit,
+                            };
+                            out.push(SymOutcome::Value(bst, fty.clone(), fval));
+                        }
+                        Ty::Enum(eid, targs) => {
+                            let mono = self.g.ensure_mono_enum(eid, &targs)?;
+                            match &bval {
+                                SymVal::EnumConcrete {
+                                    variant_index,
+                                    fields,
+                                    ..
+                                } => {
+                                    if let Some(mv) = mono.variants.get(*variant_index)
+                                        && let Some((fidx, (_, fty, _))) = mv
+                                            .fields
+                                            .iter()
+                                            .enumerate()
+                                            .find(|(_, (n, _, _))| n == field)
+                                    {
+                                        out.push(SymOutcome::Value(
+                                            bst,
+                                            fty.clone(),
+                                            fields[fidx].clone(),
+                                        ));
+                                    }
+                                }
+                                SymVal::EnumSym {
+                                    tag_var, variants, ..
+                                } => {
+                                    for (v_idx, mv) in mono.variants.iter().enumerate() {
+                                        if let Some((fidx, (_, fty, _))) = mv
+                                            .fields
+                                            .iter()
+                                            .enumerate()
+                                            .find(|(_, (n, _, _))| n == field)
+                                        {
+                                            let mut vst = bst.clone();
+                                            vst.facts.push(SymTerm::cmp(
+                                                CmpOp::Eq,
+                                                SymTerm::Var(*tag_var),
+                                                SymTerm::Int(v_idx as i128),
+                                            ));
+                                            if !self.g.prover.is_unsat(&vst.facts) {
+                                                out.push(SymOutcome::Value(
+                                                    vst,
+                                                    fty.clone(),
+                                                    variants[v_idx][fidx].clone(),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                SymVal::Opaque(_, bt) => {
+                                    if let Some((_, fty, _)) = mono
+                                        .variants
+                                        .iter()
+                                        .flat_map(|v| v.fields.iter())
+                                        .find(|(n, _, _)| n == field)
+                                    {
+                                        let ft = SymTerm::Field(Rc::new(bt.clone()), field.clone());
+                                        let fv = self.wrap_term_as_val(fty, ft);
+                                        out.push(SymOutcome::Value(bst, fty.clone(), fv));
+                                    }
+                                }
+                                _ => {}
                             }
                         }
-                        _ => SymVal::Unit,
-                    };
-                    out.push(SymOutcome::Value(bst, fty.clone(), fval));
+                        _ => {
+                            return self.g.err(
+                                "フィールド参照は構造体または細分化された列挙型にのみ使えます",
+                                span,
+                            );
+                        }
+                    }
                 }
                 Ok(out)
             }
@@ -696,150 +783,6 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                 other => other.clone(),
             },
             SymVal::Opaque(_, t) => t.clone(),
-            _ => SymTerm::Bool(false),
-        }
-    }
-
-    /// 構造的等値（`int`, `bool`, `String`, `Struct`, `Enum`, `Vec`, `Opaque`）を記号論理式 `SymTerm` へ変換する。
-    pub(crate) fn sym_vals_eq(&mut self, a: &SymVal, b: &SymVal) -> SymTerm {
-        match (a, b) {
-            (SymVal::Unit, SymVal::Unit) => SymTerm::Bool(true),
-            (SymVal::Int(x), SymVal::Int(y)) | (SymVal::Float(x), SymVal::Float(y)) => {
-                SymTerm::cmp(CmpOp::Eq, x.clone(), y.clone())
-            }
-            (SymVal::Bool(x), SymVal::Bool(y)) => {
-                let bx = self.as_bool_term(&SymVal::Bool(x.clone()));
-                let by = self.as_bool_term(&SymVal::Bool(y.clone()));
-                SymTerm::or(
-                    SymTerm::and(bx.clone(), by.clone()),
-                    SymTerm::and(SymTerm::not(bx), SymTerm::not(by)),
-                )
-            }
-            (SymVal::Str(sa), SymVal::Str(sb)) => match (sa, sb) {
-                (StrSym::Lit(x), StrSym::Lit(y)) => SymTerm::Bool(x == y),
-                _ => SymTerm::and(
-                    SymTerm::cmp(CmpOp::Eq, sa.len_term(), sb.len_term()),
-                    SymTerm::cmp(CmpOp::Eq, sa.token_term(), sb.token_term()),
-                ),
-            },
-            (SymVal::Struct { fields: fa, .. }, SymVal::Struct { fields: fb, .. }) => {
-                let mut acc = SymTerm::Bool(true);
-                for ((_, va), (_, vb)) in fa.iter().zip(fb) {
-                    acc = SymTerm::and(acc, self.sym_vals_eq(va, vb));
-                }
-                acc
-            }
-            (
-                SymVal::EnumConcrete {
-                    variant_index: va,
-                    fields: fa,
-                    ..
-                },
-                SymVal::EnumConcrete {
-                    variant_index: vb,
-                    fields: fb,
-                    ..
-                },
-            ) => {
-                if va != vb {
-                    return SymTerm::Bool(false);
-                }
-                let mut acc = SymTerm::Bool(true);
-                for (xa, xb) in fa.iter().zip(fb) {
-                    acc = SymTerm::and(acc, self.sym_vals_eq(xa, xb));
-                }
-                acc
-            }
-            (
-                SymVal::EnumSym {
-                    tag_var, variants, ..
-                },
-                SymVal::EnumConcrete {
-                    variant_index,
-                    fields,
-                    ..
-                },
-            )
-            | (
-                SymVal::EnumConcrete {
-                    variant_index,
-                    fields,
-                    ..
-                },
-                SymVal::EnumSym {
-                    tag_var, variants, ..
-                },
-            ) => {
-                let mut acc = SymTerm::cmp(
-                    CmpOp::Eq,
-                    SymTerm::Var(*tag_var),
-                    SymTerm::Int(*variant_index as i128),
-                );
-                if let Some(vfields) = variants.get(*variant_index) {
-                    for (xa, xb) in vfields.iter().zip(fields) {
-                        acc = SymTerm::and(acc, self.sym_vals_eq(xa, xb));
-                    }
-                }
-                acc
-            }
-            (
-                SymVal::EnumSym {
-                    tag_var: ta,
-                    variants: va,
-                    ..
-                },
-                SymVal::EnumSym {
-                    tag_var: tb,
-                    variants: vb,
-                    ..
-                },
-            ) => {
-                let mut disj = SymTerm::Bool(false);
-                for (idx, (fa, fb)) in va.iter().zip(vb).enumerate() {
-                    let mut conj = SymTerm::and(
-                        SymTerm::cmp(CmpOp::Eq, SymTerm::Var(*ta), SymTerm::Int(idx as i128)),
-                        SymTerm::cmp(CmpOp::Eq, SymTerm::Var(*tb), SymTerm::Int(idx as i128)),
-                    );
-                    for (xa, xb) in fa.iter().zip(fb) {
-                        conj = SymTerm::and(conj, self.sym_vals_eq(xa, xb));
-                    }
-                    disj = SymTerm::or(disj, conj);
-                }
-                disj
-            }
-            (SymVal::Vec(va), SymVal::Vec(vb)) => self.vec_syms_eq(va, vb),
-            (SymVal::Opaque(_, ta), SymVal::Opaque(_, tb)) => {
-                SymTerm::cmp(CmpOp::Eq, ta.clone(), tb.clone())
-            }
-            _ => SymTerm::Bool(false),
-        }
-    }
-
-    fn vec_syms_eq(&mut self, a: &VecSym, b: &VecSym) -> SymTerm {
-        if a == b {
-            return SymTerm::Bool(true);
-        }
-        if matches!(a.base, VecBase::Empty)
-            && matches!(b.base, VecBase::Empty)
-            && a.ops.iter().all(|o| matches!(o, VecOp::Push(_)))
-            && b.ops.iter().all(|o| matches!(o, VecOp::Push(_)))
-        {
-            if a.ops.len() != b.ops.len() {
-                return SymTerm::Bool(false);
-            }
-            let mut acc = SymTerm::Bool(true);
-            for (oa, ob) in a.ops.iter().zip(&b.ops) {
-                if let (VecOp::Push(ea), VecOp::Push(eb)) = (oa, ob) {
-                    acc = SymTerm::and(acc, self.sym_vals_eq(ea, eb));
-                }
-            }
-            return acc;
-        }
-        let len_eq = SymTerm::cmp(CmpOp::Eq, a.len_term(), b.len_term());
-        match (&a.base, a.ops.is_empty(), &b.base, b.ops.is_empty()) {
-            (VecBase::Sym { token: ta, .. }, true, VecBase::Sym { token: tb, .. }, true) => {
-                SymTerm::and(len_eq, SymTerm::cmp(CmpOp::Eq, ta.clone(), tb.clone()))
-            }
             _ => SymTerm::Bool(false),
         }
     }

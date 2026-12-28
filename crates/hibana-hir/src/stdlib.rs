@@ -302,14 +302,14 @@ pub fn from_utf8_bytes(bytes: Vec<int>) -> Result<String, String> with {} {
     __from_utf8_bytes(bytes)
 }
 
-pub fn Option::is_some<A>(o: Option<A>) -> bool with {} {
+pub fn Option::is_some<A>(o: Option<A>) -> bool[b -> b == o.is('Some')] with {} {
     match o {
         Some(_) -> true,
         None -> false,
     }
 }
 
-pub fn Option::is_none<A>(o: Option<A>) -> bool with {} {
+pub fn Option::is_none<A>(o: Option<A>) -> bool[b -> b == o.is('None')] with {} {
     match o {
         Some(_) -> false,
         None -> true,
@@ -330,14 +330,14 @@ pub fn Option::unwrap_or<A>(o: Option<A>, default_val: A) -> A with {} {
     }
 }
 
-pub fn Result::is_ok<A, E>(r: Result<A, E>) -> bool with {} {
+pub fn Result::is_ok<A, E>(r: Result<A, E>) -> bool[b -> b == r.is('Ok')] with {} {
     match r {
         Ok(_) -> true,
         Err(_) -> false,
     }
 }
 
-pub fn Result::is_err<A, E>(r: Result<A, E>) -> bool with {} {
+pub fn Result::is_err<A, E>(r: Result<A, E>) -> bool[b -> b == r.is('Err')] with {} {
     match r {
         Ok(_) -> false,
         Err(_) -> true,
@@ -373,7 +373,15 @@ pub fn min<A: Ord>(a: A, b: A) -> A with {} {
     if b.lt(a) { b } else { a }
 }
 
-pub fn contains<A: Eq>(xs: Vec<A>, x: A) -> bool with {} {
+pub fn Vec::is_empty<A>(xs: Vec<A>) -> bool[b -> b == (len(xs) == 0)] with {} {
+    len(xs) == 0
+}
+
+pub fn Vec::head<A>(xs: Vec<A>[v -> len(v) > 0]) -> A with {} {
+    xs[0]
+}
+
+pub fn contains<A: Eq>(xs: Vec<A>, x: A) -> bool[b -> !b || len(xs) > 0] with {} {
     for y in xs {
         if x.eq(y) {
             return true
@@ -394,7 +402,7 @@ pub fn assert_eq<A: Eq + Display>(got: A, want: A) with {} {
     }
 }
 
-pub fn map<A, B, R: Capability>(xs: Vec<A>, f: (A) -> B with R) -> Vec<B> with R {
+pub fn map<A, B, R: Capability>(xs: Vec<A>, f: (A) -> B with R) -> Vec<B>[r -> len(r) == len(xs)] with R {
     let mut out: Vec<B> = []
     for x in xs {
         out = push(out, f(x))
@@ -402,7 +410,7 @@ pub fn map<A, B, R: Capability>(xs: Vec<A>, f: (A) -> B with R) -> Vec<B> with R
     out
 }
 
-pub fn filter<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> Vec<A> with R {
+pub fn filter<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> Vec<A>[r -> len(r) <= len(xs)] with R {
     let mut out: Vec<A> = []
     for x in xs {
         if f(x) {
@@ -447,7 +455,7 @@ pub fn every<A, R: Capability>(xs: Vec<A>, f: (A) -> bool with R) -> bool with R
     true
 }
 
-pub fn range(a: int, b: int) -> Vec<int> with {} {
+pub fn range(a: int, b: int) -> Vec<int>[r -> (b <= a && len(r) == 0) || (a < b && len(r) == b - a)] with {} {
     let mut out: Vec<int> = []
     let mut i = a
     while i < b {
@@ -465,7 +473,7 @@ pub fn sum(xs: Vec<int>) -> int with {} {
     acc
 }
 
-pub fn concat<A>(a: Vec<A>, b: Vec<A>) -> Vec<A> with {} {
+pub fn concat<A>(a: Vec<A>, b: Vec<A>) -> Vec<A>[r -> len(r) == len(a) + len(b)] with {} {
     let mut out = a
     for x in b {
         out = push(out, x)
@@ -473,13 +481,11 @@ pub fn concat<A>(a: Vec<A>, b: Vec<A>) -> Vec<A> with {} {
     out
 }
 
-pub fn reverse<A>(xs: Vec<A>) -> Vec<A> with {} {
+pub fn reverse<A>(xs: Vec<A>) -> Vec<A>[r -> len(r) == len(xs)] with {} {
     let mut out: Vec<A> = []
     let mut i = len(xs) - 1
     while i >= 0 {
-        if i < len(xs) {
-            out = push(out, xs[i])
-        }
+        out = push(out, xs[i])
         i = i - 1
     }
     out
@@ -493,7 +499,7 @@ pub fn get<A>(xs: Vec<A>, idx: int) -> Option<A> with {} {
     }
 }
 
-pub fn first<A>(xs: Vec<A>) -> Option<A> with {} {
+pub fn first<A>(xs: Vec<A>) -> Option<A>[r -> r.is('Some') == (len(xs) > 0)] with {} {
     if len(xs) > 0 {
         Some(xs[0])
     } else {
@@ -501,7 +507,7 @@ pub fn first<A>(xs: Vec<A>) -> Option<A> with {} {
     }
 }
 
-pub fn last<A>(xs: Vec<A>) -> Option<A> with {} {
+pub fn last<A>(xs: Vec<A>) -> Option<A>[r -> r.is('Some') == (len(xs) > 0)] with {} {
     let n = len(xs)
     if n > 0 {
         Some(xs[n - 1])

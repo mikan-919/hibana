@@ -12,6 +12,7 @@ pub(crate) fn format_sym_pred(term: &SymTerm, self_var: &SymTerm) -> String {
         t if t == self_var => "self".into(),
         SymTerm::Var(v) | SymTerm::FloatVar(v) => format!("v{}", v.0),
         SymTerm::Opaque(id) => format!("opaque_{id}"),
+        SymTerm::VariantTag(inner) => format!("{}.tag()", format_sym_pred(inner, self_var)),
         SymTerm::Field(inner, fname) => format!("{}.{fname}", format_sym_pred(inner, self_var)),
         SymTerm::Len(inner) => format!("len({})", format_sym_pred(inner, self_var)),
         SymTerm::Neg(x) => format!("-{}", format_sym_pred(x, self_var)),
@@ -236,5 +237,35 @@ fn update_upper(slot: &mut Option<(f64, bool)>, val: f64, strict: bool) {
                 *slot = Some((val, strict));
             }
         }
+    }
+}
+
+pub(crate) fn refinement_mentions_field(ty: &crate::ty::Ty) -> bool {
+    match ty {
+        crate::ty::Ty::Refine { base, binder, pred } => {
+            term_mentions_field_of(pred, &SymTerm::Var(*binder)) || refinement_mentions_field(base)
+        }
+        _ => false,
+    }
+}
+
+fn term_mentions_field_of(term: &SymTerm, target: &SymTerm) -> bool {
+    match term {
+        SymTerm::Field(inner, _) => {
+            inner.as_ref() == target || term_mentions_field_of(inner, target)
+        }
+        SymTerm::VariantTag(x) | SymTerm::Len(x) | SymTerm::Neg(x) | SymTerm::Not(x) => {
+            term_mentions_field_of(x, target)
+        }
+        SymTerm::Add(a, b)
+        | SymTerm::Sub(a, b)
+        | SymTerm::Mul(a, b)
+        | SymTerm::And(a, b)
+        | SymTerm::Or(a, b)
+        | SymTerm::Cmp(_, a, b) => {
+            term_mentions_field_of(a, target) || term_mentions_field_of(b, target)
+        }
+        SymTerm::App(_, args) => args.iter().any(|a| term_mentions_field_of(a, target)),
+        _ => false,
     }
 }

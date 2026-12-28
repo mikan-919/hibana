@@ -16,7 +16,20 @@ const USAGE: &str = "\
   hibana lsp
   hibana instruction [syntax|refine|verify|effects|macros|stdlib|sql|targets|lsp|all|--list|--skill-md]";
 
+const DRIVER_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 fn main() {
+    let handle = std::thread::Builder::new()
+        .name("hibana-driver".into())
+        .stack_size(DRIVER_STACK_BYTES)
+        .spawn(run_cli_driver)
+        .expect("hibana ドライバスレッドを起動できません");
+    if let Err(payload) = handle.join() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+fn run_cli_driver() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
         [flag] if matches!(flag.as_str(), "-h" | "--help") => {

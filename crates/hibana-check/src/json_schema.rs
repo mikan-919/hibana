@@ -8,6 +8,7 @@ use crate::decl::GlobalCtx;
 use crate::json_ir::{JsonCoreMeta, ir_bool, ir_int, ir_str};
 use crate::json_schema_pred::{
     extract_finite_int_domain, extract_finite_str_domain, extract_float_bounds, format_sym_pred,
+    refinement_mentions_field,
 };
 use crate::mono::{CheckedExpr, FnChecker};
 use crate::refine::expr_to_block;
@@ -234,7 +235,44 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
             }
             Ty::Enum(eid, targs) if *eid == self.g.hir.option_enum && targs.len() == 1 => {
                 let inner = self.build_ty(&targs[0])?;
-                Ok(wrap_nullable_schema(inner))
+                if !matches!(ty, Ty::Refine { .. }) {
+                    return Ok(wrap_nullable_schema(inner));
+                }
+                let st = SymTerm::Var(self.g.fresh_sym_var());
+                let mut facts = Vec::new();
+                collect_type_facts(ty, &st, &mut facts);
+                let tag = SymTerm::VariantTag(Rc::new(st.clone()));
+                let none_ok = {
+                    let mut f = facts.clone();
+                    f.push(SymTerm::cmp(
+                        CmpOp::Eq,
+                        tag.clone(),
+                        SymTerm::Str("None".into()),
+                    ));
+                    !self.g.prover.is_unsat(&f)
+                };
+                let some_ok = {
+                    let mut f = facts;
+                    f.push(SymTerm::cmp(CmpOp::Eq, tag, SymTerm::Str("Some".into())));
+                    let vf = SymTerm::Field(Rc::new(st), "value".into());
+                    collect_type_facts(&targs[0], &vf, &mut f);
+                    !self.g.prover.is_unsat(&f)
+                };
+                match (none_ok, some_ok) {
+                    (false, true) => Ok(if refinement_mentions_field(ty) {
+                        attach_struct_refinement_meta(ty, inner)
+                    } else {
+                        inner
+                    }),
+                    (true, false) => Ok(SchemaVal::Obj(vec![(
+                        "type".into(),
+                        SchemaVal::Str("null".into()),
+                    )])),
+                    _ => Ok(attach_struct_refinement_meta(
+                        ty,
+                        wrap_nullable_schema(inner),
+                    )),
+                }
             }
             Ty::Struct(sid, targs) if Some(*sid) == self.g.hir.set_struct && targs.len() == 1 => {
                 let mut entries = vec![
@@ -246,7 +284,7 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
                 Ok(SchemaVal::Obj(entries))
             }
             Ty::Struct(sid, targs) if Some(*sid) == self.g.hir.map_struct && targs.len() == 2 => {
-                self.build_map_schema(&targs[0], &targs[1])
+                self.build_map_schema(ty, &targs[0], &targs[1])
             }
             Ty::Struct(sid, targs) => {
                 let mut base_schema = self.build_struct_with_cycle_guard(*sid, targs)?;
@@ -255,7 +293,13 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
                 }
                 Ok(base_schema)
             }
-            Ty::Enum(eid, targs) => self.build_enum_with_cycle_guard(*eid, targs),
+            Ty::Enum(eid, targs) => {
+                if matches!(ty, Ty::Refine { .. }) {
+                    self.build_refined_enum_schema(ty, *eid, targs)
+                } else {
+                    self.build_enum_with_cycle_guard(*eid, targs)
+                }
+            }
             _ => self
                 .g
                 .err("std::json::schema に対応していない型です", Span::default()),
@@ -402,6 +446,13 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
         let st = SymTerm::Var(sv);
         let len_term = SymTerm::Len(Rc::new(st.clone()));
         let mut facts = vec![SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), len_term.clone())];
+        if let Ty::Struct(sid, _) = ty.unrefine()
+            && let Some(bf) = self.g.len_collection_backing_field(*sid)
+        {
+            let b_len = SymTerm::Len(Rc::new(SymTerm::Field(Rc::new(st.clone()), bf.into())));
+            facts.push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), b_len.clone()));
+            facts.push(SymTerm::cmp(CmpOp::Eq, len_term.clone(), b_len));
+        }
         collect_type_facts(ty, &st, &mut facts);
         let iv = infer_interval(&facts, &len_term);
         if let Some(lo) = iv.lo
@@ -417,7 +468,7 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
         }
     }
 
-    fn build_map_schema(&mut self, k_ty: &Ty, v_ty: &Ty) -> R<SchemaVal> {
+    fn build_map_schema(&mut self, map_ty: &Ty, k_ty: &Ty, v_ty: &Ty) -> R<SchemaVal> {
         let v_schema = self.build_ty(v_ty)?;
         if *k_ty.unrefine() == Ty::Str {
             let mut entries = vec![
@@ -427,6 +478,7 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
             if matches!(k_ty, Ty::Refine { .. }) {
                 entries.push(("propertyNames".into(), self.build_str_schema(k_ty)));
             }
+            self.append_len_bounds(map_ty, "minProperties", "maxProperties", &mut entries);
             Ok(SchemaVal::Obj(entries))
         } else {
             let k_schema = self.build_ty(k_ty)?;
@@ -440,10 +492,12 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
                 ("minItems".into(), SchemaVal::Int(2)),
                 ("maxItems".into(), SchemaVal::Int(2)),
             ]);
-            Ok(SchemaVal::Obj(vec![
+            let mut entries = vec![
                 ("type".into(), SchemaVal::Str("array".into())),
                 ("items".into(), pair_item),
-            ]))
+            ];
+            self.append_len_bounds(map_ty, "minItems", "maxItems", &mut entries);
+            Ok(SchemaVal::Obj(entries))
         }
     }
 
@@ -547,8 +601,7 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
     fn build_enum_inner(&mut self, eid: HirEnumId, targs: &[Ty]) -> R<SchemaVal> {
         let hen = self.g.enums_hir[&eid];
         let mono_en = self.g.ensure_mono_enum(eid, targs)?;
-        let all_unit = hen.variants.iter().all(|v| v.fields.is_empty());
-        if all_unit {
+        if hen.variants.iter().all(|v| v.fields.is_empty()) {
             let names = hen
                 .variants
                 .iter()
@@ -560,73 +613,164 @@ impl<'g, 'a> SchemaBuilder<'g, 'a> {
             ]));
         }
         let mut branches = Vec::with_capacity(mono_en.variants.len());
-        for (v_idx, mv) in mono_en.variants.iter().enumerate() {
-            let vname = hen.variants[v_idx].name.clone();
-            let type_prop = (
-                "type".into(),
-                SchemaVal::Obj(vec![("const".into(), SchemaVal::Str(vname))]),
-            );
-            if mv.fields.is_empty() {
-                branches.push(SchemaVal::Obj(vec![
-                    ("type".into(), SchemaVal::Str("object".into())),
-                    ("properties".into(), SchemaVal::Obj(vec![type_prop])),
-                    (
-                        "required".into(),
-                        SchemaVal::Arr(vec![SchemaVal::Str("type".into())]),
-                    ),
-                    ("additionalProperties".into(), SchemaVal::Bool(false)),
-                ]));
-            } else if mv.fields.len() == 1 {
-                let val_s = self.build_ty(&mv.fields[0].1)?;
-                branches.push(SchemaVal::Obj(vec![
-                    ("type".into(), SchemaVal::Str("object".into())),
-                    (
-                        "properties".into(),
-                        SchemaVal::Obj(vec![type_prop, ("value".into(), val_s)]),
-                    ),
-                    (
-                        "required".into(),
-                        SchemaVal::Arr(vec![
-                            SchemaVal::Str("type".into()),
-                            SchemaVal::Str("value".into()),
-                        ]),
-                    ),
-                    ("additionalProperties".into(), SchemaVal::Bool(false)),
-                ]));
-            } else {
-                let mut prefix = Vec::with_capacity(mv.fields.len());
-                for (_, fty, _) in &mv.fields {
-                    prefix.push(self.build_ty(fty)?);
-                }
-                let n = mv.fields.len() as i64;
-                let tuple_val = SchemaVal::Obj(vec![
-                    ("type".into(), SchemaVal::Str("array".into())),
-                    ("prefixItems".into(), SchemaVal::Arr(prefix)),
-                    ("items".into(), SchemaVal::Bool(false)),
-                    ("minItems".into(), SchemaVal::Int(n)),
-                    ("maxItems".into(), SchemaVal::Int(n)),
-                ]);
-                branches.push(SchemaVal::Obj(vec![
-                    ("type".into(), SchemaVal::Str("object".into())),
-                    (
-                        "properties".into(),
-                        SchemaVal::Obj(vec![type_prop, ("value".into(), tuple_val)]),
-                    ),
-                    (
-                        "required".into(),
-                        SchemaVal::Arr(vec![
-                            SchemaVal::Str("type".into()),
-                            SchemaVal::Str("value".into()),
-                        ]),
-                    ),
-                    ("additionalProperties".into(), SchemaVal::Bool(false)),
-                ]));
-            }
+        for v_idx in 0..mono_en.variants.len() {
+            branches.push(self.build_enum_variant_branch(eid, &mono_en, v_idx)?);
         }
         Ok(SchemaVal::Obj(vec![(
             "oneOf".into(),
             SchemaVal::Arr(branches),
         )]))
+    }
+
+    fn build_refined_enum_schema(&mut self, ty: &Ty, eid: HirEnumId, targs: &[Ty]) -> R<SchemaVal> {
+        let hen = self.g.enums_hir[&eid];
+        let mono_en = self.g.ensure_mono_enum(eid, targs)?;
+        let st = SymTerm::Var(self.g.fresh_sym_var());
+        let mut base_facts = Vec::new();
+        collect_type_facts(ty, &st, &mut base_facts);
+        let tag_term = SymTerm::VariantTag(Rc::new(st.clone()));
+
+        let mut reachable: Vec<usize> = Vec::new();
+        for (v_idx, mv) in mono_en.variants.iter().enumerate() {
+            let raw_vname = &self.g.enums_hir[&eid].variants[v_idx].name;
+            let mut probe = base_facts.clone();
+            probe.push(SymTerm::cmp(
+                CmpOp::Eq,
+                tag_term.clone(),
+                SymTerm::Str(raw_vname.as_str().into()),
+            ));
+            for (fname, fty, _) in &mv.fields {
+                let fsym = SymTerm::Field(Rc::new(st.clone()), fname.clone());
+                collect_type_facts(fty, &fsym, &mut probe);
+            }
+            if !self.g.prover.is_unsat(&probe) {
+                reachable.push(v_idx);
+            }
+        }
+        if reachable.is_empty() {
+            reachable.extend(0..mono_en.variants.len());
+        }
+
+        if hen.variants.iter().all(|v| v.fields.is_empty()) {
+            if reachable.len() == 1 {
+                let vname = hen.variants[reachable[0]].name.clone();
+                return Ok(SchemaVal::Obj(vec![
+                    ("type".into(), SchemaVal::Str("string".into())),
+                    ("const".into(), SchemaVal::Str(vname)),
+                ]));
+            }
+            let names = reachable
+                .into_iter()
+                .map(|idx| SchemaVal::Str(hen.variants[idx].name.clone()))
+                .collect();
+            return Ok(SchemaVal::Obj(vec![
+                ("type".into(), SchemaVal::Str("string".into())),
+                ("enum".into(), SchemaVal::Arr(names)),
+            ]));
+        }
+
+        let mut branches = Vec::with_capacity(reachable.len());
+        for v_idx in reachable {
+            branches.push(self.build_enum_variant_branch(eid, &mono_en, v_idx)?);
+        }
+        let base_schema = if branches.len() == 1 {
+            branches.pop().unwrap()
+        } else {
+            SchemaVal::Obj(vec![("oneOf".into(), SchemaVal::Arr(branches))])
+        };
+        Ok(attach_struct_refinement_meta(ty, base_schema))
+    }
+
+    fn build_enum_variant_branch(
+        &mut self,
+        eid: HirEnumId,
+        mono_en: &crate::decl::MonoEnumInfo,
+        v_idx: usize,
+    ) -> R<SchemaVal> {
+        let hen = self.g.enums_hir[&eid];
+        let mv = &mono_en.variants[v_idx];
+        let vname = hen.variants[v_idx].name.clone();
+        let is_record = hen.variants[v_idx].is_record;
+        let type_prop = (
+            "type".into(),
+            SchemaVal::Obj(vec![("const".into(), SchemaVal::Str(vname))]),
+        );
+        if mv.fields.is_empty() {
+            Ok(SchemaVal::Obj(vec![
+                ("type".into(), SchemaVal::Str("object".into())),
+                ("properties".into(), SchemaVal::Obj(vec![type_prop])),
+                (
+                    "required".into(),
+                    SchemaVal::Arr(vec![SchemaVal::Str("type".into())]),
+                ),
+                ("additionalProperties".into(), SchemaVal::Bool(false)),
+            ]))
+        } else if is_record {
+            let mut props = Vec::with_capacity(1 + mv.fields.len());
+            props.push(type_prop);
+            let mut required = vec![SchemaVal::Str("type".into())];
+            for (fname, fty, _) in &mv.fields {
+                props.push((fname.clone(), self.build_ty(fty)?));
+                let is_optional = matches!(
+                    fty,
+                    Ty::Enum(oeid, args) if *oeid == self.g.hir.option_enum && args.len() == 1
+                );
+                if !is_optional {
+                    required.push(SchemaVal::Str(fname.clone()));
+                }
+            }
+            Ok(SchemaVal::Obj(vec![
+                ("type".into(), SchemaVal::Str("object".into())),
+                ("properties".into(), SchemaVal::Obj(props)),
+                ("required".into(), SchemaVal::Arr(required)),
+                ("additionalProperties".into(), SchemaVal::Bool(false)),
+            ]))
+        } else if mv.fields.len() == 1 {
+            let val_s = self.build_ty(&mv.fields[0].1)?;
+            Ok(SchemaVal::Obj(vec![
+                ("type".into(), SchemaVal::Str("object".into())),
+                (
+                    "properties".into(),
+                    SchemaVal::Obj(vec![type_prop, ("value".into(), val_s)]),
+                ),
+                (
+                    "required".into(),
+                    SchemaVal::Arr(vec![
+                        SchemaVal::Str("type".into()),
+                        SchemaVal::Str("value".into()),
+                    ]),
+                ),
+                ("additionalProperties".into(), SchemaVal::Bool(false)),
+            ]))
+        } else {
+            let mut prefix = Vec::with_capacity(mv.fields.len());
+            for (_, fty, _) in &mv.fields {
+                prefix.push(self.build_ty(fty)?);
+            }
+            let n = mv.fields.len() as i64;
+            let tuple_val = SchemaVal::Obj(vec![
+                ("type".into(), SchemaVal::Str("array".into())),
+                ("prefixItems".into(), SchemaVal::Arr(prefix)),
+                ("items".into(), SchemaVal::Bool(false)),
+                ("minItems".into(), SchemaVal::Int(n)),
+                ("maxItems".into(), SchemaVal::Int(n)),
+            ]);
+            Ok(SchemaVal::Obj(vec![
+                ("type".into(), SchemaVal::Str("object".into())),
+                (
+                    "properties".into(),
+                    SchemaVal::Obj(vec![type_prop, ("value".into(), tuple_val)]),
+                ),
+                (
+                    "required".into(),
+                    SchemaVal::Arr(vec![
+                        SchemaVal::Str("type".into()),
+                        SchemaVal::Str("value".into()),
+                    ]),
+                ),
+                ("additionalProperties".into(), SchemaVal::Bool(false)),
+            ]))
+        }
     }
 }
 

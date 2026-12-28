@@ -74,7 +74,9 @@ fn expr_cost(expr: &Expr) -> usize {
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => expr_cost(a) + expr_cost(b),
         ExprKind::StrSlice {
             s: a,
@@ -85,6 +87,7 @@ fn expr_cost(expr: &Expr) -> usize {
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,
@@ -226,7 +229,9 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             max_local_in_expr(a, m);
             max_local_in_expr(b, m);
@@ -240,6 +245,7 @@ fn max_local_in_expr(expr: &Expr, m: &mut u32) {
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,
@@ -572,18 +578,29 @@ fn rename_expr_locals(
         },
         ExprKind::VecLen(x) => ExprKind::VecLen(Box::new(rename_expr_locals(x, map, alloc))),
         ExprKind::StrLen(x) => ExprKind::StrLen(Box::new(rename_expr_locals(x, map, alloc))),
-        ExprKind::VecGet { vec, index } => ExprKind::VecGet {
+        ExprKind::VecGet {
+            vec,
+            index,
+            proven_in_bounds,
+        } => ExprKind::VecGet {
             vec: Box::new(rename_expr_locals(vec, map, alloc)),
             index: Box::new(rename_expr_locals(index, map, alloc)),
+            proven_in_bounds: *proven_in_bounds,
         },
         ExprKind::VecPush { vec, elem } => ExprKind::VecPush {
             vec: Box::new(rename_expr_locals(vec, map, alloc)),
             elem: Box::new(rename_expr_locals(elem, map, alloc)),
         },
-        ExprKind::VecSet { vec, index, elem } => ExprKind::VecSet {
+        ExprKind::VecSet {
+            vec,
+            index,
+            elem,
+            proven_in_bounds,
+        } => ExprKind::VecSet {
             vec: Box::new(rename_expr_locals(vec, map, alloc)),
             index: Box::new(rename_expr_locals(index, map, alloc)),
             elem: Box::new(rename_expr_locals(elem, map, alloc)),
+            proven_in_bounds: *proven_in_bounds,
         },
         ExprKind::StructLit { struct_id, fields } => ExprKind::StructLit {
             struct_id: *struct_id,
@@ -786,7 +803,9 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             collect_used_locals_expr(a, used);
             collect_used_locals_expr(b, used);
@@ -800,6 +819,7 @@ fn collect_used_locals_expr(expr: &Expr, used: &mut HashSet<LocalId>) {
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,

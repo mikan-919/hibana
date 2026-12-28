@@ -594,18 +594,29 @@ impl<'a> QuickWalker<'a> {
             },
             ExprKind::VecLen(x) => ExprKind::VecLen(Box::new(self.walk_expr(x))),
             ExprKind::StrLen(x) => ExprKind::StrLen(Box::new(self.walk_expr(x))),
-            ExprKind::VecGet { vec, index } => ExprKind::VecGet {
+            ExprKind::VecGet {
+                vec,
+                index,
+                proven_in_bounds,
+            } => ExprKind::VecGet {
                 vec: Box::new(self.walk_expr(vec)),
                 index: Box::new(self.walk_expr(index)),
+                proven_in_bounds: *proven_in_bounds,
             },
             ExprKind::VecPush { vec, elem } => ExprKind::VecPush {
                 vec: Box::new(self.walk_expr(vec)),
                 elem: Box::new(self.walk_expr(elem)),
             },
-            ExprKind::VecSet { vec, index, elem } => ExprKind::VecSet {
+            ExprKind::VecSet {
+                vec,
+                index,
+                elem,
+                proven_in_bounds,
+            } => ExprKind::VecSet {
                 vec: Box::new(self.walk_expr(vec)),
                 index: Box::new(self.walk_expr(index)),
                 elem: Box::new(self.walk_expr(elem)),
+                proven_in_bounds: *proven_in_bounds,
             },
             ExprKind::StructLit { struct_id, fields } => ExprKind::StructLit {
                 struct_id: *struct_id,

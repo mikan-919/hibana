@@ -29,7 +29,7 @@
 ## 2. 数値型分離・細分化型（純 Rust 静的証明）と物理アンボクシング
 
 - **`int` と `float` の分離**: `int` と `float` は暗黙変換や部分型関係を持たない独立したプリミティブ型である。
-- **細分化型**: `T[x -> P(x)]`（対象: `int`, `float`, `bool`, `String`, `Vec<T>`, `struct`）。述語内でも `xs.len()` や構造体フィールド参照 `r.lo <= r.hi` が使用できる。
+- **細分化型**: `T[x -> P(x)]`（対象: `int`, `float`, `bool`, `String`, `Vec<T>`, `Set<K>`, `Map<K, V>`, `struct`, `enum`）。述語内では `len(xs)` / `xs.len()`、構造体・列挙型フィールド参照、およびバリアント判定 `e.tag()` / `e.is('Variant')`（`is_some` / `is_none` / `is_ok` / `is_err` / `is_empty` を含む）が使用でき、`while` / `for` ループの単調添字・帰納的 `Vec` 長さ不変条件も自動推論される。
   - 例: `type Byte = int[x -> 0 <= x && x <= 255]`、`type NonZero = int[x -> x != 0]`、`type Positive = float[x -> x > 0.0]`、`type NonEmpty<T> = Vec<T>[v -> v.len() > 0]`、`type ValidRange = Range[r -> r.lo <= r.hi]`。
   - 純 Rust の無限精度整数（区間伝播・差分論理・GCD 切り詰め整数 Fourier-Motzkin）および厳密有理数ソルバにより、部分型代入、ゼロ除算不在（`d != 0`）、配列添字境界（`0 <= i && i < v.len()`）をコンパイル時証明する。
 - **物理表現 `PhysicalRep` と `OverflowMode`**:
@@ -40,7 +40,7 @@
 ## 3. データ型・ジェネリクス単相化・パターンマッチ
 
 - **構造体 `struct`**: 名前付きフィールド `struct Point<T> { x: T, y: T }` およびタプル構造体 `struct UserId(int[x -> x > 0])`。
-- **列挙型 `enum`**: `enum Option<A> { None, Some(value: A) }`、`enum Result<A, E> { Ok(value: A), Err(error: E) }`。
+- **列挙型 `enum`**: ユニット・タプルバリアント（`Some(value: A)`）に加え、名前付きレコードバリアント `Variant { field: T, ... }`（構築 `E::Variant { field: v }`・パターン `Variant { field, .. }`）および `e.tag()` / `e.is('Variant')` をサポートする。対象フィールドを持たない全バリアントが静的証明により到達不能（UNSAT）である場合、フロー細分化された列挙型値から `e.field` を直接投影でき、`match` 網羅性検査および `std::json::schema<T>()` でも到達不能バリアントが静的に枝刈りされる。
 - **自己再帰・相互再帰データ型**: `struct` / `enum` は直接再帰（`enum List<T> { Nil, Cons(T, List<T>) }`）および `Vec` / `Map` 経由・相互再帰（`enum VNode { Elem(String, Vec<Attr>, Vec<VNode>), Frag(Vec<VNode>), Text(String) }`, `struct Forest` / `enum RoseTree`）をサポートし、`==` / `!=` 構造等価比較・`to_string()` / `put()`・パターンマッチが全 4 バックエンドで一致する。
 - **単相化（Monomorphization）**: すべてのジェネリック型・関数・トレイト実装は具体型および具体 `PhysicalRep` ごとに単相化される。
 - **`match` と網羅性検査**: リテラル、変数束縛、ワイルドカード `_`、入れ子の構造体・バリアント分解をサポートし、非網羅パターンをコンパイル時に拒否する。

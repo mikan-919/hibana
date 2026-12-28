@@ -158,14 +158,16 @@ impl SymVal {
                 proxy
             }
             SymVal::Str(ss) => {
-                let proxy = SymTerm::Var(g.fresh_sym_var());
                 if let StrSym::Lit(lit) = ss {
+                    let s_term = SymTerm::Str(lit.as_str().into());
                     facts.push(SymTerm::cmp(
                         CmpOp::Eq,
-                        proxy.clone(),
-                        SymTerm::Str(lit.as_str().into()),
+                        SymTerm::Len(Rc::new(s_term.clone())),
+                        ss.len_term(),
                     ));
+                    return s_term;
                 }
+                let proxy = SymTerm::Var(g.fresh_sym_var());
                 facts.push(SymTerm::cmp(
                     CmpOp::Eq,
                     SymTerm::Len(Rc::new(proxy.clone())),
@@ -173,19 +175,84 @@ impl SymVal {
                 ));
                 proxy
             }
-            SymVal::Struct { fields, .. } => {
+            SymVal::Struct {
+                struct_id, fields, ..
+            } => {
                 let proxy = SymTerm::Var(g.fresh_sym_var());
                 for (fname, fv) in fields {
                     let ft = fv.project_refinement_term(g, facts);
                     let fproj = SymTerm::Field(Rc::new(proxy.clone()), fname.clone());
-                    facts.push(SymTerm::cmp(CmpOp::Eq, fproj.clone(), ft.clone()));
-                    if matches!(fv, SymVal::Str(_) | SymVal::Vec(_)) {
-                        facts.push(SymTerm::cmp(
-                            CmpOp::Eq,
-                            SymTerm::Len(Rc::new(fproj)),
-                            SymTerm::Len(Rc::new(ft)),
-                        ));
+                    emit_projected_field_eq(g, &fproj, fv, &ft, facts);
+                }
+                if let Some(bf) = g.len_collection_backing_field(*struct_id) {
+                    let bproj = SymTerm::Field(Rc::new(proxy.clone()), bf.into());
+                    facts.push(SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::Len(Rc::new(proxy.clone())),
+                        SymTerm::Len(Rc::new(bproj)),
+                    ));
+                }
+                proxy
+            }
+            SymVal::EnumConcrete {
+                enum_id,
+                type_args,
+                variant_index,
+                fields,
+            } => {
+                let proxy = SymTerm::Var(g.fresh_sym_var());
+                let raw_vname = g.enums_hir[enum_id].variants[*variant_index].name.clone();
+                facts.push(SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::VariantTag(Rc::new(proxy.clone())),
+                    SymTerm::Str(raw_vname.as_str().into()),
+                ));
+                if let Ok(mono) = g.ensure_mono_enum(*enum_id, type_args)
+                    && let Some(mv) = mono.variants.get(*variant_index)
+                {
+                    for ((fname, _, _), fv) in mv.fields.iter().zip(fields) {
+                        let ft = fv.project_refinement_term(g, facts);
+                        let fproj = SymTerm::Field(Rc::new(proxy.clone()), fname.clone());
+                        emit_projected_field_eq(g, &fproj, fv, &ft, facts);
                     }
+                }
+                proxy
+            }
+            SymVal::EnumSym {
+                enum_id,
+                type_args,
+                tag_var,
+                variants,
+            } => {
+                let proxy = SymTerm::Var(g.fresh_sym_var());
+                if let Ok(mono) = g.ensure_mono_enum(*enum_id, type_args) {
+                    let mut disj = SymTerm::Bool(false);
+                    for (v_idx, (vfields, mv)) in variants.iter().zip(&mono.variants).enumerate() {
+                        let raw_vname = g.enums_hir[enum_id].variants[v_idx].name.clone();
+                        let mut conj = SymTerm::and(
+                            SymTerm::cmp(
+                                CmpOp::Eq,
+                                SymTerm::Var(*tag_var),
+                                SymTerm::Int(v_idx as i128),
+                            ),
+                            SymTerm::cmp(
+                                CmpOp::Eq,
+                                SymTerm::VariantTag(Rc::new(proxy.clone())),
+                                SymTerm::Str(raw_vname.as_str().into()),
+                            ),
+                        );
+                        for ((fname, _, _), fv) in mv.fields.iter().zip(vfields) {
+                            let ft = fv.project_refinement_term(g, facts);
+                            let fproj = SymTerm::Field(Rc::new(proxy.clone()), fname.clone());
+                            let mut sub_facts = Vec::new();
+                            emit_projected_field_eq(g, &fproj, fv, &ft, &mut sub_facts);
+                            for sf in sub_facts {
+                                conj = SymTerm::and(conj, sf);
+                            }
+                        }
+                        disj = SymTerm::or(disj, conj);
+                    }
+                    facts.push(disj);
                 }
                 proxy
             }
@@ -214,6 +281,32 @@ impl SymVal {
             }
             SymVal::Opaque(_, t) => t.clone(),
         }
+    }
+}
+
+fn emit_projected_field_eq(
+    g: &GlobalCtx<'_>,
+    fproj: &SymTerm,
+    fv: &SymVal,
+    ft: &SymTerm,
+    facts: &mut Vec<SymTerm>,
+) {
+    facts.push(SymTerm::cmp(CmpOp::Eq, fproj.clone(), ft.clone()));
+    if matches!(fv, SymVal::Str(_) | SymVal::Vec(_))
+        || matches!(fv, SymVal::Struct { struct_id, .. } if g.is_len_collection_struct(*struct_id))
+    {
+        facts.push(SymTerm::cmp(
+            CmpOp::Eq,
+            SymTerm::Len(Rc::new(fproj.clone())),
+            SymTerm::Len(Rc::new(ft.clone())),
+        ));
+    }
+    if matches!(fv, SymVal::EnumConcrete { .. } | SymVal::EnumSym { .. }) {
+        facts.push(SymTerm::cmp(
+            CmpOp::Eq,
+            SymTerm::VariantTag(Rc::new(fproj.clone())),
+            SymTerm::VariantTag(Rc::new(ft.clone())),
+        ));
     }
 }
 
@@ -426,9 +519,20 @@ fn render_enum_variant(
     facts: &[SymTerm],
 ) -> String {
     let hen = g.enums_hir[&enum_id];
-    let vname = &hen.variants[variant_index].name;
+    let hv = &hen.variants[variant_index];
+    let vname = &hv.name;
     if fields.is_empty() {
         vname.clone()
+    } else if hv.is_record {
+        let parts: Vec<String> = hv
+            .fields
+            .iter()
+            .zip(fields)
+            .map(|((fnm, _), fv)| {
+                format!("{fnm}: {}", render_counterexample_val(g, fv, model, facts))
+            })
+            .collect();
+        format!("{vname} {{ {} }}", parts.join(", "))
     } else {
         let args: Vec<String> = fields
             .iter()
@@ -498,5 +602,151 @@ fn eval_bool_in_model(t: &SymTerm, model: &HashMap<SymVar, SymTerm>) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+impl<'g, 'a> super::engine::SymEngine<'g, 'a> {
+    /// 構造的等値（`int`, `bool`, `String`, `Struct`, `Enum`, `Vec`, `Opaque`）を記号論理式 `SymTerm` へ変換する。
+    pub(crate) fn sym_vals_eq(&mut self, a: &SymVal, b: &SymVal) -> SymTerm {
+        match (a, b) {
+            (SymVal::Unit, SymVal::Unit) => SymTerm::Bool(true),
+            (SymVal::Int(x), SymVal::Int(y)) | (SymVal::Float(x), SymVal::Float(y)) => {
+                SymTerm::cmp(CmpOp::Eq, x.clone(), y.clone())
+            }
+            (SymVal::Bool(x), SymVal::Bool(y)) => {
+                let bx = self.as_bool_term(&SymVal::Bool(x.clone()));
+                let by = self.as_bool_term(&SymVal::Bool(y.clone()));
+                SymTerm::or(
+                    SymTerm::and(bx.clone(), by.clone()),
+                    SymTerm::and(SymTerm::not(bx), SymTerm::not(by)),
+                )
+            }
+            (SymVal::Str(sa), SymVal::Str(sb)) => match (sa, sb) {
+                (StrSym::Lit(x), StrSym::Lit(y)) => SymTerm::Bool(x == y),
+                _ => SymTerm::and(
+                    SymTerm::cmp(CmpOp::Eq, sa.len_term(), sb.len_term()),
+                    SymTerm::cmp(CmpOp::Eq, sa.token_term(), sb.token_term()),
+                ),
+            },
+            (SymVal::Struct { fields: fa, .. }, SymVal::Struct { fields: fb, .. }) => {
+                let mut acc = SymTerm::Bool(true);
+                for ((_, va), (_, vb)) in fa.iter().zip(fb) {
+                    acc = SymTerm::and(acc, self.sym_vals_eq(va, vb));
+                }
+                acc
+            }
+            (
+                SymVal::EnumConcrete {
+                    variant_index: va,
+                    fields: fa,
+                    ..
+                },
+                SymVal::EnumConcrete {
+                    variant_index: vb,
+                    fields: fb,
+                    ..
+                },
+            ) => {
+                if va != vb {
+                    return SymTerm::Bool(false);
+                }
+                let mut acc = SymTerm::Bool(true);
+                for (xa, xb) in fa.iter().zip(fb) {
+                    acc = SymTerm::and(acc, self.sym_vals_eq(xa, xb));
+                }
+                acc
+            }
+            (
+                SymVal::EnumSym {
+                    tag_var, variants, ..
+                },
+                SymVal::EnumConcrete {
+                    variant_index,
+                    fields,
+                    ..
+                },
+            )
+            | (
+                SymVal::EnumConcrete {
+                    variant_index,
+                    fields,
+                    ..
+                },
+                SymVal::EnumSym {
+                    tag_var, variants, ..
+                },
+            ) => {
+                let mut acc = SymTerm::cmp(
+                    CmpOp::Eq,
+                    SymTerm::Var(*tag_var),
+                    SymTerm::Int(*variant_index as i128),
+                );
+                if let Some(vfields) = variants.get(*variant_index) {
+                    for (xa, xb) in vfields.iter().zip(fields) {
+                        acc = SymTerm::and(acc, self.sym_vals_eq(xa, xb));
+                    }
+                }
+                acc
+            }
+            (
+                SymVal::EnumSym {
+                    tag_var: ta,
+                    variants: va,
+                    ..
+                },
+                SymVal::EnumSym {
+                    tag_var: tb,
+                    variants: vb,
+                    ..
+                },
+            ) => {
+                let mut disj = SymTerm::Bool(false);
+                for (idx, (fa, fb)) in va.iter().zip(vb).enumerate() {
+                    let mut conj = SymTerm::and(
+                        SymTerm::cmp(CmpOp::Eq, SymTerm::Var(*ta), SymTerm::Int(idx as i128)),
+                        SymTerm::cmp(CmpOp::Eq, SymTerm::Var(*tb), SymTerm::Int(idx as i128)),
+                    );
+                    for (xa, xb) in fa.iter().zip(fb) {
+                        conj = SymTerm::and(conj, self.sym_vals_eq(xa, xb));
+                    }
+                    disj = SymTerm::or(disj, conj);
+                }
+                disj
+            }
+            (SymVal::Vec(va), SymVal::Vec(vb)) => self.vec_syms_eq(va, vb),
+            (SymVal::Opaque(_, ta), SymVal::Opaque(_, tb)) => {
+                SymTerm::cmp(CmpOp::Eq, ta.clone(), tb.clone())
+            }
+            _ => SymTerm::Bool(false),
+        }
+    }
+
+    fn vec_syms_eq(&mut self, a: &VecSym, b: &VecSym) -> SymTerm {
+        if a == b {
+            return SymTerm::Bool(true);
+        }
+        if matches!(a.base, VecBase::Empty)
+            && matches!(b.base, VecBase::Empty)
+            && a.ops.iter().all(|o| matches!(o, VecOp::Push(_)))
+            && b.ops.iter().all(|o| matches!(o, VecOp::Push(_)))
+        {
+            if a.ops.len() != b.ops.len() {
+                return SymTerm::Bool(false);
+            }
+            let mut acc = SymTerm::Bool(true);
+            for (oa, ob) in a.ops.iter().zip(&b.ops) {
+                if let (VecOp::Push(ea), VecOp::Push(eb)) = (oa, ob) {
+                    acc = SymTerm::and(acc, self.sym_vals_eq(ea, eb));
+                }
+            }
+            return acc;
+        }
+        let len_eq = SymTerm::cmp(CmpOp::Eq, a.len_term(), b.len_term());
+        match (&a.base, a.ops.is_empty(), &b.base, b.ops.is_empty()) {
+            (VecBase::Sym { token: ta, .. }, true, VecBase::Sym { token: tb, .. }, true) => {
+                SymTerm::and(len_eq, SymTerm::cmp(CmpOp::Eq, ta.clone(), tb.clone()))
+            }
+            _ => SymTerm::Bool(false),
+        }
     }
 }

@@ -9,11 +9,13 @@
 //! 6. 任意の型に対するフォールバック `.to_string()`
 
 use crate::mono::{CheckedExpr, FnChecker};
-use crate::refine::cast_expr_rep;
+use crate::refine::{cast_expr_rep, expr_to_block};
+use crate::smt::SymTerm;
 use crate::ty::{Ty, collect_type_facts};
-use hibana_core::{Expr, ExprKind, PhysicalRep};
-use hibana_hir::{BuiltinCall, HirExpr, HirType, ModuleId};
+use hibana_core::{CmpOp, Expr, ExprKind, Lit, PhysicalRep, TagArm};
+use hibana_hir::{BuiltinCall, HirExpr, HirExprKind, HirType, ModuleId};
 use hibana_span::{R, Span};
+use std::rc::Rc;
 
 impl<'g, 'a> FnChecker<'g, 'a> {
     #[allow(clippy::too_many_arguments)]
@@ -75,6 +77,115 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         {
             let full_args = vec![receiver.clone(), args[0].clone()];
             return self.check_builtin(&BuiltinCall::StrContains, &full_args, expected, span);
+        }
+
+        // 1d. 列挙型の組み込み `.tag()` / `.is('Variant')`（同名の明示関連関数が無い場合）
+        if let Ty::Enum(eid, ref targs) = c_recv.ty.unrefine().clone()
+            && self.g.find_assoc_fn_id(&c_recv.ty, method).is_none()
+        {
+            if method == "tag" && args.is_empty() {
+                if !type_args.is_empty() {
+                    return self.g.err(".tag() に型引数は指定できません", span);
+                }
+                let mono_en = self.g.ensure_mono_enum(eid, targs)?;
+                let hen = self.g.enums_hir[&eid];
+                let mut arms = Vec::with_capacity(mono_en.variants.len());
+                for (v_idx, mv) in mono_en.variants.iter().enumerate() {
+                    let bindings = mv
+                        .fields
+                        .iter()
+                        .map(|(_, _, r)| (None, r.clone()))
+                        .collect();
+                    let s_expr = Expr::new(
+                        ExprKind::Lit(Lit::Str(hen.variants[v_idx].name.clone())),
+                        PhysicalRep::Str,
+                        span,
+                    );
+                    arms.push(TagArm {
+                        variant_index: v_idx,
+                        bindings,
+                        body: expr_to_block(s_expr, PhysicalRep::Str),
+                    });
+                }
+                return Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::SwitchTag {
+                            scrutinee: Box::new(c_recv.core),
+                            enum_id: mono_en.core_id,
+                            arms,
+                            default: None,
+                        },
+                        PhysicalRep::Str,
+                        span,
+                    ),
+                    ty: Ty::Str,
+                    sym: SymTerm::VariantTag(Rc::new(c_recv.sym)),
+                });
+            }
+            if method == "is" && args.len() == 1 {
+                if !type_args.is_empty() {
+                    return self.g.err(".is(...) に型引数は指定できません", span);
+                }
+                let HirExprKind::Str(ref target_vname) = args[0].kind else {
+                    return self.g.err(
+                        "列挙型の .is(...) にはバリアント名の文字列リテラルが必要です",
+                        args[0].span,
+                    );
+                };
+                let hen = self.g.enums_hir[&eid];
+                let Some(v_idx) = hen.variants.iter().position(|v| v.name == *target_vname) else {
+                    return self.g.err(
+                        format!(
+                            "列挙型 {} にバリアント '{target_vname}' はありません",
+                            hen.name
+                        ),
+                        args[0].span,
+                    );
+                };
+                let mono_en = self.g.ensure_mono_enum(eid, targs)?;
+                let bindings = mono_en.variants[v_idx]
+                    .fields
+                    .iter()
+                    .map(|(_, _, r)| (None, r.clone()))
+                    .collect();
+                let default = if mono_en.variants.len() <= 1 {
+                    None
+                } else {
+                    Some(expr_to_block(
+                        Expr::new(ExprKind::Lit(Lit::Bool(false)), PhysicalRep::Bool, span),
+                        PhysicalRep::Bool,
+                    ))
+                };
+                return Ok(CheckedExpr {
+                    core: Expr::new(
+                        ExprKind::SwitchTag {
+                            scrutinee: Box::new(c_recv.core),
+                            enum_id: mono_en.core_id,
+                            arms: vec![TagArm {
+                                variant_index: v_idx,
+                                bindings,
+                                body: expr_to_block(
+                                    Expr::new(
+                                        ExprKind::Lit(Lit::Bool(true)),
+                                        PhysicalRep::Bool,
+                                        span,
+                                    ),
+                                    PhysicalRep::Bool,
+                                ),
+                            }],
+                            default,
+                        },
+                        PhysicalRep::Bool,
+                        span,
+                    ),
+                    ty: Ty::Bool,
+                    sym: SymTerm::cmp(
+                        CmpOp::Eq,
+                        SymTerm::VariantTag(Rc::new(c_recv.sym)),
+                        SymTerm::Str(target_vname.as_str().into()),
+                    ),
+                });
+            }
         }
 
         // 2a. 型に属する関連関数 `Owner::method`（クロージャ 2 パス推論・明示型引数をすべて通す）

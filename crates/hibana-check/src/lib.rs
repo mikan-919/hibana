@@ -9,6 +9,7 @@ mod closure;
 mod decl;
 mod effects;
 mod expr;
+mod expr_adt;
 pub mod ide;
 mod ide_decl;
 mod ide_fmt;
@@ -25,9 +26,12 @@ mod mono;
 mod pattern;
 mod pattern_matrix;
 mod refine;
+mod refine_runtime;
 pub mod smt;
 pub mod solver;
 mod stmt;
+mod stmt_hint;
+mod stmt_loop;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

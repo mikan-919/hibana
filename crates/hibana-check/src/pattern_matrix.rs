@@ -342,7 +342,7 @@ pub(crate) fn join_leaf_types(leaves: &[(Ty, PhysicalRep)]) -> (Ty, PhysicalRep)
 }
 
 pub(crate) fn cast_tree_leaves(expr: Expr, target_rep: &PhysicalRep, span: Span) -> Expr {
-    if expr.rep == PhysicalRep::Never || &expr.rep == target_rep {
+    if expr.rep == PhysicalRep::Never {
         return expr;
     }
     match expr.kind {
@@ -395,17 +395,25 @@ pub(crate) fn cast_tree_leaves(expr: Expr, target_rep: &PhysicalRep, span: Span)
             b.rep = target_rep.clone();
             Expr::new(ExprKind::Block(b), target_rep.clone(), expr.span)
         }
-        _ => cast_expr_rep(expr, target_rep, span),
+        _ => {
+            if &expr.rep == target_rep {
+                expr
+            } else {
+                cast_expr_rep(expr, target_rep, span)
+            }
+        }
     }
 }
 
 fn cast_tree_block(mut b: Block, target_rep: &PhysicalRep, span: Span) -> Block {
-    if b.rep == PhysicalRep::Never || &b.rep == target_rep {
+    if b.rep == PhysicalRep::Never {
         return b;
     }
     if let Some(tail) = b.tail.take() {
         b.tail = Some(Box::new(cast_tree_leaves(*tail, target_rep, span)));
         b.rep = target_rep.clone();
+        b
+    } else if &b.rep == target_rep {
         b
     } else {
         cast_block_rep(b, target_rep, span)

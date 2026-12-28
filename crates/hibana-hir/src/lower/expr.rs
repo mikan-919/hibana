@@ -201,6 +201,75 @@ impl LowerCtx {
                 }
             }
             ExprKind::StructLit { path, ctx, fields } => {
+                if let Some(cref) = self.lookup_ctor_path_ctx(*ctx, path, span)? {
+                    match cref {
+                        CtorRef::Variant {
+                            enum_id,
+                            variant_index,
+                            is_record,
+                            ..
+                        } => {
+                            let label = path.join("::");
+                            if !is_record {
+                                return self.err(
+                                    format!("構築子 {label} は {label}(...) で構築してください"),
+                                    span,
+                                );
+                            }
+                            let (ename, vars) = self.enum_variants_meta[&enum_id].clone();
+                            let (vname, _, decl_fnames) = &vars[variant_index];
+                            let mut ordered: Vec<Option<HirExpr>> = vec![None; decl_fnames.len()];
+                            for (fname, fexpr) in fields {
+                                let Some(idx) = decl_fnames.iter().position(|n| n == fname) else {
+                                    return self.err(
+                                        format!(
+                                            "構築子 {ename}::{vname} にフィールド {fname} はありません"
+                                        ),
+                                        span,
+                                    );
+                                };
+                                if ordered[idx].is_some() {
+                                    return self.err(
+                                        format!(
+                                            "構築子 {ename}::{vname} のフィールド {fname} が重複しています"
+                                        ),
+                                        span,
+                                    );
+                                }
+                                ordered[idx] = Some(self.lower_expr(fexpr)?);
+                            }
+                            let mut final_fields = Vec::with_capacity(decl_fnames.len());
+                            for (idx, opt) in ordered.into_iter().enumerate() {
+                                let Some(fe) = opt else {
+                                    return self.err(
+                                        format!(
+                                            "構築子 {ename}::{vname} のフィールド {} が不足しています",
+                                            decl_fnames[idx]
+                                        ),
+                                        span,
+                                    );
+                                };
+                                final_fields.push(fe);
+                            }
+                            return Ok(HirExpr {
+                                kind: HirExprKind::EnumLit {
+                                    enum_id,
+                                    variant_index,
+                                    type_args: Vec::new(),
+                                    fields: final_fields,
+                                },
+                                span,
+                            });
+                        }
+                        CtorRef::TupleStruct { .. } => {
+                            let label = path.join("::");
+                            return self.err(
+                                format!("タプル構造体 {label} は {label}(...) で構築してください"),
+                                span,
+                            );
+                        }
+                    }
+                }
                 let (module, sname) = split_path_mod_and_name(path, span, &self.sources)?;
                 let TypeDefRef::Struct(struct_id, _, _, is_tuple) =
                     self.lookup_type_def_ctx(*ctx, module, sname, span)?
@@ -390,6 +459,7 @@ impl LowerCtx {
                 CtorRef::Variant {
                     enum_id,
                     variant_index,
+                    is_record: false,
                     field_count: 0,
                     ..
                 } => {
@@ -402,6 +472,15 @@ impl LowerCtx {
                         },
                         span,
                     });
+                }
+                CtorRef::Variant {
+                    is_record: true, ..
+                } => {
+                    let label = path.join("::");
+                    return self.err(
+                        format!("レコード構築子 {label} は {label} {{ ... }} で構築してください"),
+                        span,
+                    );
                 }
                 CtorRef::TupleStruct {
                     struct_id,

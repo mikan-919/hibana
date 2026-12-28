@@ -18,8 +18,10 @@ pub enum SymTerm {
     Var(SymVar),
     /// `float` ソートを持つ記号変数（有理数ソルバで実数線形制約として検証）。
     FloatVar(SymVar),
-    /// 配列または文字列の長さ（常に `0 <= len(x)`）。
+    /// 配列・文字列・コレクションの長さ（常に `0 <= len(x)`）。
     Len(Rc<SymTerm>),
+    /// 列挙型値のバリアント名タグ（`x.tag()`）。
+    VariantTag(Rc<SymTerm>),
     Field(Rc<SymTerm>, String),
     /// 未解釈純粋関数適用（同一引数に対する合同性 `a == b => f(a) == f(b)` を保持）。
     App(String, Vec<SymTerm>),
@@ -204,6 +206,7 @@ impl SymTerm {
                 SymTerm::Str(s) => SymTerm::Int(s.chars().count() as i128),
                 other => SymTerm::Len(Rc::new(other)),
             },
+            SymTerm::VariantTag(x) => SymTerm::VariantTag(Rc::new(x.subst(target, replacement))),
             SymTerm::Field(x, f) => {
                 SymTerm::Field(Rc::new(x.subst(target, replacement)), f.clone())
             }
@@ -245,7 +248,9 @@ impl SymTerm {
                 }
                 x.collect_lens(out);
             }
-            SymTerm::Field(x, _) | SymTerm::Neg(x) | SymTerm::Not(x) => x.collect_lens(out),
+            SymTerm::VariantTag(x) | SymTerm::Field(x, _) | SymTerm::Neg(x) | SymTerm::Not(x) => {
+                x.collect_lens(out);
+            }
             SymTerm::App(_, args) => {
                 for a in args {
                     a.collect_lens(out);
@@ -272,7 +277,7 @@ impl SymTerm {
 }
 
 pub(crate) fn is_str_term(t: &SymTerm) -> bool {
-    matches!(t, SymTerm::Str(_))
+    matches!(t, SymTerm::Str(_) | SymTerm::VariantTag(_))
 }
 
 pub(crate) fn is_real_term(t: &SymTerm) -> bool {

@@ -370,18 +370,29 @@ impl IdOffsets {
             },
             ExprKind::VecLen(x) => ExprKind::VecLen(Box::new(self.map_expr(x))),
             ExprKind::StrLen(x) => ExprKind::StrLen(Box::new(self.map_expr(x))),
-            ExprKind::VecGet { vec, index } => ExprKind::VecGet {
+            ExprKind::VecGet {
+                vec,
+                index,
+                proven_in_bounds,
+            } => ExprKind::VecGet {
                 vec: Box::new(self.map_expr(vec)),
                 index: Box::new(self.map_expr(index)),
+                proven_in_bounds: *proven_in_bounds,
             },
             ExprKind::VecPush { vec, elem } => ExprKind::VecPush {
                 vec: Box::new(self.map_expr(vec)),
                 elem: Box::new(self.map_expr(elem)),
             },
-            ExprKind::VecSet { vec, index, elem } => ExprKind::VecSet {
+            ExprKind::VecSet {
+                vec,
+                index,
+                elem,
+                proven_in_bounds,
+            } => ExprKind::VecSet {
                 vec: Box::new(self.map_expr(vec)),
                 index: Box::new(self.map_expr(index)),
                 elem: Box::new(self.map_expr(elem)),
+                proven_in_bounds: *proven_in_bounds,
             },
             ExprKind::StructLit { struct_id, fields } => ExprKind::StructLit {
                 struct_id: self.map_struct(*struct_id),
@@ -676,7 +687,9 @@ fn expr_uses_http(
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             expr_uses_http(prog, a, handled, visited) || expr_uses_http(prog, b, handled, visited)
         }
@@ -689,6 +702,7 @@ fn expr_uses_http(
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,
@@ -836,7 +850,9 @@ fn max_handler_in_expr(e: &Expr) -> u32 {
             s: a, needle: b, ..
         }
         | ExprKind::RefSet { cell: a, value: b }
-        | ExprKind::VecGet { vec: a, index: b }
+        | ExprKind::VecGet {
+            vec: a, index: b, ..
+        }
         | ExprKind::VecPush { vec: a, elem: b } => {
             max_handler_in_expr(a).max(max_handler_in_expr(b))
         }
@@ -849,6 +865,7 @@ fn max_handler_in_expr(e: &Expr) -> u32 {
             vec: a,
             index: b,
             elem: c,
+            ..
         }
         | ExprKind::ParallelJoin {
             left: a,

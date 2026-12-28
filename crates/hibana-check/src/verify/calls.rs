@@ -63,6 +63,15 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                     let len_t = match &val {
                         SymVal::Vec(vs) => vs.len_term(),
                         SymVal::Str(ss) => ss.len_term(),
+                        SymVal::Struct {
+                            struct_id, fields, ..
+                        } if self.g.is_len_collection_struct(*struct_id) => {
+                            match fields.first().map(|(_, v)| v) {
+                                Some(SymVal::Vec(vs)) => vs.len_term(),
+                                Some(SymVal::Opaque(_, t)) => SymTerm::Len(Rc::new(t.clone())),
+                                _ => SymTerm::Int(0),
+                            }
+                        }
                         SymVal::Opaque(_, t) => SymTerm::Len(Rc::new(t.clone())),
                         _ => SymTerm::Int(0),
                     };
@@ -460,7 +469,8 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                     .g
                     .resolve_type(&p.ty, &call_subst, None, &param_env_syms)?;
                 self.check_refinement_subtype(&mut pst, aty, aval, &pty, aexpr.span)?;
-                param_env_syms.insert(p.id, aval.to_refinement_term(self.g));
+                let pterm = aval.project_refinement_term(self.g, &mut pst.facts);
+                param_env_syms.insert(p.id, pterm);
                 resolved_param_tys.push(pty);
             }
             let ret_ty = self
@@ -510,6 +520,10 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                         let mut caller_st = pst.clone();
                         caller_st.facts = cst.facts;
                         caller_st.json_encoded = cst.json_encoded;
+                        if matches!(ret_ty, Ty::Refine { .. }) {
+                            let rproj = rval.project_refinement_term(self.g, &mut caller_st.facts);
+                            collect_type_facts(&ret_ty, &rproj, &mut caller_st.facts);
+                        }
                         match &rval {
                             SymVal::Int(rt) => {
                                 caller_st.facts.push(SymTerm::cmp(
@@ -637,7 +651,11 @@ impl<'g, 'a> SymEngine<'g, 'a> {
 
             if type_args.is_empty() {
                 let prim_builtin = match method {
-                    "len" if args.is_empty() && matches!(base_r, Ty::Vec(_) | Ty::Str) => {
+                    "len"
+                        if args.is_empty()
+                            && (matches!(base_r, Ty::Vec(_) | Ty::Str)
+                                || matches!(base_r, Ty::Struct(sid, _) if self.g.is_len_collection_struct(sid))) =>
+                    {
                         Some(BuiltinCall::Len)
                     }
                     "push" if args.len() == 1 && matches!(base_r, Ty::Vec(_)) => {
@@ -702,6 +720,86 @@ impl<'g, 'a> SymEngine<'g, 'a> {
                     full.push(receiver.clone());
                     full.extend_from_slice(args);
                     out.extend(self.eval_builtin(&b, &full, rst, span)?);
+                    continue;
+                }
+            }
+
+            if type_args.is_empty()
+                && let Ty::Enum(eid, _) = &base_r
+                && self.g.find_assoc_fn_id(&base_r, method).is_none()
+            {
+                let hen = self.g.enums_hir[eid];
+                if method == "tag" && args.is_empty() {
+                    match &rval {
+                        SymVal::EnumConcrete { variant_index, .. } => {
+                            let vname = hen.variants[*variant_index].name.clone();
+                            out.push(SymOutcome::Value(
+                                rst,
+                                Ty::Str,
+                                SymVal::Str(StrSym::Lit(vname)),
+                            ));
+                        }
+                        SymVal::EnumSym { tag_var, .. } => {
+                            for (v_idx, hv) in hen.variants.iter().enumerate() {
+                                let mut bst = rst.clone();
+                                bst.facts.push(SymTerm::cmp(
+                                    CmpOp::Eq,
+                                    SymTerm::Var(*tag_var),
+                                    SymTerm::Int(v_idx as i128),
+                                ));
+                                if !self.g.prover.is_unsat(&bst.facts) {
+                                    out.push(SymOutcome::Value(
+                                        bst,
+                                        Ty::Str,
+                                        SymVal::Str(StrSym::Lit(hv.name.clone())),
+                                    ));
+                                }
+                            }
+                        }
+                        SymVal::Opaque(_, bt) => {
+                            let tok = SymTerm::VariantTag(Rc::new(bt.clone()));
+                            let len = SymTerm::Len(Rc::new(tok.clone()));
+                            out.push(SymOutcome::Value(
+                                rst,
+                                Ty::Str,
+                                SymVal::Str(StrSym::Sym { token: tok, len }),
+                            ));
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if method == "is"
+                    && args.len() == 1
+                    && let hibana_hir::HirExprKind::Str(ref target_vname) = args[0].kind
+                {
+                    let Some(v_idx) = hen.variants.iter().position(|v| v.name == *target_vname)
+                    else {
+                        return self.g.err(
+                            format!(
+                                "列挙型 {} にバリアント '{target_vname}' はありません",
+                                hen.name
+                            ),
+                            args[0].span,
+                        );
+                    };
+                    let bterm = match &rval {
+                        SymVal::EnumConcrete { variant_index, .. } => {
+                            SymTerm::Bool(*variant_index == v_idx)
+                        }
+                        SymVal::EnumSym { tag_var, .. } => SymTerm::cmp(
+                            CmpOp::Eq,
+                            SymTerm::Var(*tag_var),
+                            SymTerm::Int(v_idx as i128),
+                        ),
+                        SymVal::Opaque(_, bt) => SymTerm::cmp(
+                            CmpOp::Eq,
+                            SymTerm::VariantTag(Rc::new(bt.clone())),
+                            SymTerm::Str(target_vname.as_str().into()),
+                        ),
+                        _ => SymTerm::Bool(false),
+                    };
+                    out.push(SymOutcome::Value(rst, Ty::Bool, SymVal::Bool(bterm)));
                     continue;
                 }
             }

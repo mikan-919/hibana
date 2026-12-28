@@ -209,6 +209,7 @@ impl<'a> GlobalCtx<'a> {
                 vec: Box::new(ir_local(out_id, entries_rep.clone(), span)),
                 index: Box::new(ir_local(m_id, i64_rep(), span)),
                 elem: Box::new(ir_local(new_pair_id, kv_rep.clone(), span)),
+                proven_in_bounds: true,
             },
             entries_rep.clone(),
             span,

@@ -229,6 +229,7 @@ pub struct HirEnum {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirVariant {
     pub name: String,
+    pub is_record: bool,
     pub fields: Vec<(String, HirType)>,
     pub span: Span,
 }

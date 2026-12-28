@@ -325,7 +325,9 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 s: a, needle: b, ..
             }
             | ExprKind::RefSet { cell: a, value: b }
-            | ExprKind::VecGet { vec: a, index: b }
+            | ExprKind::VecGet {
+                vec: a, index: b, ..
+            }
             | ExprKind::VecPush { vec: a, elem: b } => {
                 self.predeclare_expr_locals(a);
                 self.predeclare_expr_locals(b);
@@ -339,6 +341,7 @@ impl<'m, 'p> LowerFnCtx<'m, 'p> {
                 vec: a,
                 index: b,
                 elem: c,
+                ..
             }
             | ExprKind::ParallelJoin {
                 left: a,

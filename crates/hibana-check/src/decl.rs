@@ -240,6 +240,33 @@ impl<'a> GlobalCtx<'a> {
         id
     }
 
+    /// `Set<T>` / `Map<K, V>` の内部配列フィールド名（`len(x)` 対象コレクション構造体）を返す。
+    pub fn len_collection_backing_field(&self, sid: HirStructId) -> Option<&'static str> {
+        if self.hir.set_struct == Some(sid) {
+            Some("items")
+        } else if self.hir.map_struct == Some(sid) {
+            Some("entries")
+        } else {
+            None
+        }
+    }
+
+    pub fn is_len_collection_struct(&self, sid: HirStructId) -> bool {
+        self.len_collection_backing_field(sid).is_some()
+    }
+
+    pub fn hir_enum_of_core_id(&self, cid: EnumId) -> Option<HirEnumId> {
+        self.mono_enums
+            .iter()
+            .find_map(|((heid, _), &ecid)| (ecid == cid).then_some(*heid))
+    }
+
+    pub fn hir_struct_of_core_id(&self, cid: StructId) -> Option<HirStructId> {
+        self.mono_structs
+            .iter()
+            .find_map(|((hsid, _), &scid)| (scid == cid).then_some(*hsid))
+    }
+
     pub fn trait_name(&self, id: TraitId) -> String {
         if id == BUILTIN_CONSOLE_TRAIT {
             return "Console".into();
@@ -430,13 +457,20 @@ impl<'a> GlobalCtx<'a> {
                 let b_ty = self.resolve_type(base, subst, self_ty, env_syms)?;
                 if !matches!(
                     b_ty.unrefine(),
-                    Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Vec(_) | Ty::Struct(..)
+                    Ty::Int
+                        | Ty::Float
+                        | Ty::Bool
+                        | Ty::Str
+                        | Ty::Vec(_)
+                        | Ty::Struct(..)
+                        | Ty::Enum(..)
                 ) {
                     return self.err(
-                        "細分化型は int, float, bool, String, Vec<T>, struct に対してのみ指定できます",
+                        "細分化型は int, float, bool, String, Vec<T>, struct, enum に対してのみ指定できます",
                         hty.span,
                     );
                 }
+                self.validate_refinement_base_access(b_ty.unrefine(), *binder, pred)?;
                 let sym_var = self.fresh_sym_var();
                 let binder_term = if *b_ty.unrefine() == Ty::Float {
                     SymTerm::FloatVar(sym_var)

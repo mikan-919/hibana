@@ -114,11 +114,14 @@ impl LowerCtx {
                         );
                         let mut vmeta = Vec::with_capacity(d.variants.len());
                         for (v_idx, v) in d.variants.iter().enumerate() {
-                            vmeta.push((v.name.clone(), v.fields.len()));
+                            let vfnames: Vec<String> =
+                                v.fields.iter().map(|(n, _)| n.clone()).collect();
+                            vmeta.push((v.name.clone(), v.is_record, vfnames));
                             let cref = CtorRef::Variant {
                                 enum_id: id,
                                 variant_index: v_idx,
                                 is_pub: d.is_pub,
+                                is_record: v.is_record,
                                 field_count: v.fields.len(),
                             };
                             exp.ctors.insert(v.name.clone(), cref);

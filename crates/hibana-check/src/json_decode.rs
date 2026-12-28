@@ -24,9 +24,11 @@ pub(crate) fn has_outer_local_refinement(mut ty: &Ty) -> bool {
             | SymTerm::Bool(_)
             | SymTerm::Str(_)
             | SymTerm::Opaque(_) => false,
-            SymTerm::Neg(x) | SymTerm::Not(x) | SymTerm::Len(x) | SymTerm::Field(x, _) => {
-                term_has_free_var(x, bound)
-            }
+            SymTerm::Neg(x)
+            | SymTerm::Not(x)
+            | SymTerm::Len(x)
+            | SymTerm::VariantTag(x)
+            | SymTerm::Field(x, _) => term_has_free_var(x, bound),
             SymTerm::Add(a, b)
             | SymTerm::Sub(a, b)
             | SymTerm::Mul(a, b)
@@ -496,7 +498,7 @@ impl<'a> GlobalCtx<'a> {
     }
 
     pub(crate) fn build_refinement_chain_cond(
-        &self,
+        &mut self,
         ty: &Ty,
         val_local: LocalId,
         val_rep: &PhysicalRep,

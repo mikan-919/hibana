@@ -8,6 +8,7 @@
 mod fm;
 mod interval;
 mod lia;
+mod model;
 mod real;
 mod term;
 

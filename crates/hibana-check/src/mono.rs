@@ -9,8 +9,8 @@ use crate::try_fail::{
 };
 use crate::ty::{CanonTy, EffectInst, SubstEnv, Ty, collect_type_facts};
 use hibana_core::{
-    Block, CmpOp, EnumId, Expr, ExprKind, FnId, Function, HandlerId, LocalId, Param, PhysicalRep,
-    Program, StructId, TagArm,
+    Block, EnumId, Expr, ExprKind, FnId, Function, HandlerId, LocalId, Param, PhysicalRep, Program,
+    StructId, TagArm,
 };
 use hibana_hir::{
     BUILTIN_ASYNC_TRAIT, BUILTIN_CONSOLE_TRAIT, BUILTIN_FAIL_TRAIT, BUILTIN_STDERR_TRAIT,
@@ -18,7 +18,6 @@ use hibana_hir::{
 };
 use hibana_span::{R, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
 
 #[derive(Clone)]
 pub struct LocalEntry {
@@ -88,6 +87,13 @@ pub fn check_and_lower_with_options(
     crate::verify::verify_hir_program(hir)?;
     check_overlapping_impls(hir)?;
     let mut cx = GlobalCtx::new(hir);
+    for a in &hir.type_aliases {
+        let mut sub = SubstEnv::default();
+        for tp in &a.type_params {
+            sub.types.insert(tp.id, Ty::Param(tp.id));
+        }
+        cx.resolve_type(&a.ty, &sub, None, &HashMap::new())?;
+    }
     cx.infer_non_generic_effects()?;
 
     let mut entry_core_fn = None;
@@ -712,23 +718,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ),
                 span,
             )
-        }
-    }
-
-    pub fn bind_value_equality_fact(&mut self, ty: &Ty, var_sym: &SymTerm, val_sym: &SymTerm) {
-        match ty.unrefine() {
-            Ty::Int | Ty::Float | Ty::Bool => {
-                self.facts
-                    .push(SymTerm::cmp(CmpOp::Eq, var_sym.clone(), val_sym.clone()));
-            }
-            Ty::Vec(_) | Ty::Str => {
-                self.facts.push(SymTerm::cmp(
-                    CmpOp::Eq,
-                    SymTerm::Len(Rc::new(var_sym.clone())),
-                    SymTerm::Len(Rc::new(val_sym.clone())),
-                ));
-            }
-            _ => {}
         }
     }
 }

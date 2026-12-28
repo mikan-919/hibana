@@ -567,15 +567,20 @@ pub enum ExprKind {
     VecLen(Box<Expr>),
     /// 文字列の文字数 `len(s)`。
     StrLen(Box<Expr>),
-    /// 配列添字参照 `vec[index]`。
-    VecGet { vec: Box<Expr>, index: Box<Expr> },
+    /// 配列添字参照 `vec[index]`（`proven_in_bounds` が `true` の場合は LIA 証明済みで実行時境界検査を省略可能）。
+    VecGet {
+        vec: Box<Expr>,
+        index: Box<Expr>,
+        proven_in_bounds: bool,
+    },
     /// 配列末尾追加 `push(vec, elem)`。
     VecPush { vec: Box<Expr>, elem: Box<Expr> },
-    /// 配列要素更新 `set_at(vec, index, elem)`。
+    /// 配列要素更新 `set_at(vec, index, elem)`（`proven_in_bounds` が `true` の場合は LIA 証明済み）。
     VecSet {
         vec: Box<Expr>,
         index: Box<Expr>,
         elem: Box<Expr>,
+        proven_in_bounds: bool,
     },
     /// 構造体構築（フィールドは宣言順）。
     StructLit {

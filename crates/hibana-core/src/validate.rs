@@ -360,7 +360,9 @@ impl<'a> ValCtx<'a> {
             | ExprKind::StrEndsWith { s: a, suffix: b }
             | ExprKind::StrContains { s: a, needle: b }
             | ExprKind::RefSet { cell: a, value: b }
-            | ExprKind::VecGet { vec: a, index: b }
+            | ExprKind::VecGet {
+                vec: a, index: b, ..
+            }
             | ExprKind::VecPush { vec: a, elem: b } => {
                 self.validate_expr(a, env)?;
                 self.validate_expr(b, env)?;
@@ -385,6 +387,7 @@ impl<'a> ValCtx<'a> {
                 vec: a,
                 index: b,
                 elem: c,
+                ..
             }
             | ExprKind::ParallelJoin {
                 left: a,

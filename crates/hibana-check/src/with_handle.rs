@@ -337,8 +337,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let arm_ret_rep = self.g.physical_rep_of_ty(&tm_ret_ty, &arm_facts)?;
                 let exit_expected = if handle_ty == Ty::Never {
                     expected.cloned()
-                } else {
+                } else if expected.is_some() {
                     Some(handle_ty.clone())
+                } else {
+                    Some(handle_ty.unrefine().clone())
                 };
 
                 let mut arm_fc = FnChecker {
@@ -410,16 +412,37 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
 
+        let mut final_sym = body_sym;
         let final_ty = if handle_ty == Ty::Never
             && let Some(first_exit_ty) = exit_tys.first()
         {
             handle_rep = self.g.physical_rep_of_ty(first_exit_ty, &self.facts)?;
+            let sv = self.g.fresh_sym_var();
+            final_sym = if *first_exit_ty.unrefine() == Ty::Float {
+                SymTerm::FloatVar(sv)
+            } else {
+                SymTerm::Var(sv)
+            };
             first_exit_ty.clone()
+        } else if expected.is_none() && !exit_tys.is_empty() {
+            let widened = handle_ty.unrefine().clone();
+            handle_rep = self.g.physical_rep_of_ty(&widened, &self.facts)?;
+            let sv = self.g.fresh_sym_var();
+            final_sym = if widened == Ty::Float {
+                SymTerm::FloatVar(sv)
+            } else {
+                SymTerm::Var(sv)
+            };
+            widened
         } else {
             handle_ty
         };
 
-        body_blk = cast_block_rep(body_blk, &handle_rep, body.span);
+        body_blk = if body_blk.rep == PhysicalRep::Never {
+            cast_block_rep(body_blk, &handle_rep, body.span)
+        } else {
+            self.g.coerce_block_rep(body_blk, &handle_rep, body.span)
+        };
         Ok(CheckedExpr {
             core: Expr::new(
                 ExprKind::Handle {
@@ -431,7 +454,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
             ),
             ty: final_ty,
-            sym: body_sym,
+            sym: final_sym,
         })
     }
 

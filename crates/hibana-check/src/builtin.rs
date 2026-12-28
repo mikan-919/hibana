@@ -74,7 +74,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.g.err("len の引数は 1 個です", span);
                 }
                 let ca = self.check_expr(&args[0], None)?;
-                let len_sym = SymTerm::Len(Rc::new(ca.sym));
+                let ca_sym = ca.sym.clone();
+                let len_sym = SymTerm::Len(Rc::new(ca_sym.clone()));
                 self.facts
                     .push(SymTerm::cmp(CmpOp::Le, SymTerm::Int(0), len_sym.clone()));
                 let len_rep = match expected {
@@ -85,13 +86,33 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         .unwrap_or(IntRep::Int53),
                     _ => IntRep::Int53,
                 };
-                let kind = match ca.ty.unrefine() {
+                let kind = match ca.ty.unrefine().clone() {
                     Ty::Vec(_) => ExprKind::VecLen(Box::new(ca.core)),
                     Ty::Str => ExprKind::StrLen(Box::new(ca.core)),
+                    Ty::Struct(sid, targs) if self.g.is_len_collection_struct(sid) => {
+                        let mono_st = self.g.ensure_mono_struct(sid, &targs)?;
+                        let (ref bf, _, ref vec_rep) = mono_st.fields[0];
+                        let fsym = SymTerm::Field(Rc::new(ca_sym), bf.clone());
+                        self.facts.push(SymTerm::cmp(
+                            CmpOp::Eq,
+                            len_sym.clone(),
+                            SymTerm::Len(Rc::new(fsym)),
+                        ));
+                        ExprKind::VecLen(Box::new(Expr::new(
+                            ExprKind::FieldGet {
+                                base: Box::new(ca.core),
+                                struct_id: mono_st.core_id,
+                                field_index: 0,
+                            },
+                            vec_rep.clone(),
+                            span,
+                        )))
+                    }
                     _ => {
-                        return self
-                            .g
-                            .err("len は Vec<T> または String にのみ使えます", span);
+                        return self.g.err(
+                            "len は Vec<T>, String, Set<T>, Map<K, V> にのみ使えます",
+                            span,
+                        );
                     }
                 };
                 let b = self.g.fresh_sym_var();
@@ -184,6 +205,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             vec: Box::new(cv.core),
                             index: Box::new(ci.core),
                             elem: Box::new(elem_core),
+                            proven_in_bounds: true,
                         },
                         PhysicalRep::Vec(elem_rep),
                         span,

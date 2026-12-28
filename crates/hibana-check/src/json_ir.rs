@@ -154,6 +154,7 @@ pub(crate) fn ir_vec_get(
         ExprKind::VecGet {
             vec: Box::new(vec_expr),
             index: Box::new(idx_expr),
+            proven_in_bounds: true,
         },
         elem_rep,
         span,
@@ -378,6 +379,12 @@ impl<'a> GlobalCtx<'a> {
                     subst.types.insert(tp.id, a.clone());
                 }
                 for v in &hen.variants {
+                    if v.is_record && v.fields.iter().any(|(n, _)| n == "type") {
+                        return self.err(
+                            "std::json のレコード列挙型バリアントでは予約キー 'type' をフィールド名に使用できません",
+                            span,
+                        );
+                    }
                     for (_, fhty) in &v.fields {
                         self.validate_json_hir_ty(fhty, &subst, visited, span)?;
                     }
